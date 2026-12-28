@@ -1,0 +1,8 @@
+# Persistent Redis data (/data: AOF/RDB files used by Rspamd Bayes).
+[Volume]
+VolumeName=podman-rspamd-redis-data
+Label=io.github.thiagopedro.podman-rspamd.project=podman-rspamd
+Label=io.github.thiagopedro.podman-rspamd.revision=R04
+
+[Quadlet]
+DefaultDependencies=false

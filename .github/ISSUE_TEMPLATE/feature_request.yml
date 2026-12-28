@@ -1,0 +1,35 @@
+name: Feature request
+description: Propose an improvement or a new capability for podman-rspamd
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem are you trying to solve? Who benefits?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the change you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Project constraints
+      description: This project intentionally uses rootless native Podman + Quadlet/systemd, digest-pinned images and separate Redis/Unbound containers.
+      options:
+        - label: The proposal keeps rootless native Podman + Quadlet (no Docker/Compose).
+          required: true
+        - label: The proposal keeps images pinned by digest and does not require predefined credentials.
+          required: true
+        - label: The proposal keeps Redis and Unbound as separate containers (not embedded in the Rspamd image).
+          required: true

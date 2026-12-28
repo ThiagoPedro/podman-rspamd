@@ -1,0 +1,32 @@
+# Homologated local OCI image lock — podman-rspamd 4.3.5-r04 (2026-12-28)
+# Source of truth for the derived podman-rspamd image (metadata-only derivative
+# of the official Rspamd image). Quadlets, build and import scripts verify
+# these values. Regenerate only in a reviewed new revision.
+#
+# This is NOT the official upstream Rspamd image digest. The official image
+# (PODMAN_RSPAMD_BASE_IMAGE) is pinned by digest below; adding OCI labels
+# changes the image config and therefore the manifest digest of this derived
+# image, while the rootfs layers (diff_ids) stay identical to the official one.
+PODMAN_RSPAMD_IMAGE_TAG=localhost/podman-rspamd:4.3.5-r04
+PODMAN_RSPAMD_IMAGE_DIGEST=sha256:7699a5bbf801e08688bce75d5de26a7017d1c8309ad0d81b68ef1f4ecd7fe186
+PODMAN_RSPAMD_IMAGE_ID=sha256:73b47057e2e5334c8d40778c1b854a2c05fcd787856774267cbedde847840e27
+PODMAN_RSPAMD_IMAGE_SIZE_BYTES=213732778
+PODMAN_RSPAMD_IMAGE_CREATED_UTC=2026-12-28T00:00:00Z
+PODMAN_RSPAMD_IMAGE_VERSION=4.3.5-r04
+PODMAN_RSPAMD_APP_VERSION=4.3.5
+PODMAN_RSPAMD_REVISION=R04
+PODMAN_RSPAMD_BASE_IMAGE=docker.io/rspamd/rspamd@sha256:1a6c426af1f1c3fa61f1e5d9e46d31ddda49b98dce0508a3811220b0b481ecf7
+PODMAN_RSPAMD_BASE_ANNOTATION_NAME=docker.io/rspamd/rspamd@sha256:1a6c426af1f1c3fa61f1e5d9e46d31ddda49b98dce0508a3811220b0b481ecf7
+PODMAN_RSPAMD_BASE_ANNOTATION_DIGEST=sha256:1a6c426af1f1c3fa61f1e5d9e46d31ddda49b98dce0508a3811220b0b481ecf7
+PODMAN_RSPAMD_RECIPE_SHA256=657fedafc1256971d8d2c5e29d72aa1a31d08f9f91de2443456510cb672da99d
+PODMAN_RSPAMD_CONTAINERFILE_SHA256=55daade77f00acdaa1edafc531a25fbaeca62ea2460e2eb71ce104d20421d0d5
+PODMAN_RSPAMD_BUILDAH_VERSION=1.39.3
+PODMAN_RSPAMD_BUILD_TIMESTAMP=1798416000
+PODMAN_RSPAMD_ROOTFS_DIFF_IDS_SHA256=1408c3895185587153cec3b0c004af459fd919748ddb78bdac605ec9b754a0bf
+PODMAN_RSPAMD_TITLE=podman-rspamd
+PODMAN_RSPAMD_DESCRIPTION=Rspamd 4.3.5 anti-spam engine for rootless Podman: metadata-only derivative of the official Debian-based rspamd/rspamd image; Redis and Unbound are separate containers
+PODMAN_RSPAMD_SOURCE_URL=https://github.com/ThiagoPedro/podman-rspamd
+PODMAN_RSPAMD_DOCS_URL=https://github.com/ThiagoPedro/podman-rspamd/blob/main/README.md
+PODMAN_RSPAMD_VENDOR=podman-rspamd contributors
+PODMAN_RSPAMD_LICENSES=Apache-2.0
+PODMAN_RSPAMD_HOMOLOGATED_AT=2026-12-28T17:00:00Z

@@ -1,0 +1,37 @@
+# Unbound 1.26.3 recursive resolver (homologated R02/R03 Debian-based OCI image).
+# Full recursion from root hints and DNSSEC validation; no forward-zone or
+# public forwarders. Local image pinned by digest (images/unbound/image.lock);
+# verified by scripts/install.sh. Listens on the private network only (5335).
+[Unit]
+Description=podman-rspamd Unbound DNS resolver (private network 10.222.0.2:5335)
+Documentation=https://nlnetlabs.nl/projects/unbound/about/
+Documentation=https://github.com/ThiagoPedro/podman-rspamd/blob/main/docs/IMAGES.md
+
+[Container]
+ContainerName=podman-rspamd-unbound
+Image=localhost/rspamd-lab-unbound@sha256:62125614703f84798ebc8203a415f4784070348418f386fb7b9b011f497bb5de
+Pull=never
+Network=podman-rspamd-net.network
+IP=10.222.0.2
+NetworkAlias=podman-rspamd-unbound
+ReadOnly=true
+Volume=%h/podman-rspamd/config/healthchecks/unbound.sh:/etc/podman-rspamd/unbound-healthcheck.sh:ro
+NoNewPrivileges=true
+DropCapability=ALL
+HealthCmd=/bin/bash /etc/podman-rspamd/unbound-healthcheck.sh
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=5s
+HealthOnFailure=kill
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+
+[Quadlet]
+DefaultDependencies=false

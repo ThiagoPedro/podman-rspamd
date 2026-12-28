@@ -1,0 +1,12 @@
+From: Podman Rspamd Sender <sender@podman-rspamd.invalid>
+To: Podman Rspamd Recipient <recipient@podman-rspamd.invalid>
+Subject: Synthetic DNS probe message for podman-rspamd tests
+Date: Mon, 28 Dec 2026 08:00:02 +0000
+Message-ID: <dns-probe-podman-rspamd@podman-rspamd.invalid>
+Received: from client.podman-rspamd.invalid (client.podman-rspamd.invalid [192.0.2.10])
+	by mx.podman-rspamd.invalid with ESMTP id dns-probe-synthetic-001
+	for <recipient@podman-rspamd.invalid>; Mon, 28 Dec 2026 08:00:02 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Synthetic DNS probe for podman-rspamd: http://podman-rspamd-probe.invalid/ (no real site).

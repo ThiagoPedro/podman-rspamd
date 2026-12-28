@@ -1,0 +1,24 @@
+# Homologated local OCI image lock - R02 (2026-12-28)
+# Source of truth for the Rspamd lab Unbound image. Quadlet pins the digest;
+# scripts/install.sh and scripts/build-unbound.sh verify these values.
+# Regenerate only in a reviewed new revision (R03+) after retesting.
+UNBOUND_IMAGE_TAG=localhost/rspamd-lab-unbound:1.26.3-deb13u1-r02
+UNBOUND_IMAGE_DIGEST=sha256:62125614703f84798ebc8203a415f4784070348418f386fb7b9b011f497bb5de
+UNBOUND_IMAGE_ID=sha256:14aff6b5498fdf96e1fc79a1e5e754a31358a93e65665efbc4bd75f5891688ff
+UNBOUND_RECIPE_SHA256=172626ff6ad48851f39ddbaba86a364a098a2dbb025427032fd950eeef7d8c02
+UNBOUND_CONF_SHA256=97959df53121913ca17c06be5262e736c5f2a9816c9509153d77d609c7823629
+UNBOUND_CONTAINERFILE_SHA256=f295a155bb3317c568c4882e37207ce7dac50ba7072567c253452b7e920a895f
+UNBOUND_BASE_IMAGE=docker.io/library/debian:trixie-slim@sha256:110eb7328fd5fe79e6ffe98b9049db1d444f645f6978f5b3575aefdf998d4dea
+UNBOUND_PACKAGE_UNBOUND=1.26.3-0+deb13u1
+UNBOUND_PACKAGE_DNS_ROOT_DATA=2025080400~deb13u1
+UNBOUND_BUILD_TIMESTAMP=1798416000
+UNBOUND_BUILD_TIME_UTC=2026-12-28T00:00:00Z
+UNBOUND_BUILDAH_VERSION=1.39.3
+UNBOUND_IMAGE_SIZE_BYTES=112738937
+UNBOUND_HOMOLOGATED_AT=2026-12-28T14:47:25Z
+# Reproducibility assessment (R02): two --no-cache rebuilds with the same
+# inputs and --timestamp produced the same Created timestamp and same size but
+# different image digests (apt layer differed: sha256:90ab58e8... vs
+# sha256:dcb6fe46...); bit-for-bit rebuild reproducibility is therefore NOT
+# claimed. Identity is guaranteed by the recipe hash label + digest pinning.
+UNBOUND_REPRODUCIBILITY=deterministic-inputs-not-bit-identical

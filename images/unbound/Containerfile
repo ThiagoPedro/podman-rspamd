@@ -1,0 +1,44 @@
+# Minimal Debian-based Unbound resolver for the isolated Rspamd lab network.
+# R02: full recursive resolver (no forward-zone); reproducible OCI build.
+# Preferred build (computes labels/recipe hash and verifies image.lock):
+#   bash scripts/build-unbound.sh
+# Manual build with deterministic timestamp:
+#   podman build --format oci --platform linux/amd64 --pull-never \
+#     --timestamp 1798416000 \
+#     --build-arg UNBOUND_CONF_SHA256=$(sha256sum config/unbound/unbound.conf | cut -d' ' -f1) \
+#     -f images/unbound/Containerfile -t localhost/rspamd-lab-unbound:1.26.3-deb13u1-r02 config/unbound
+# Base, package versions, config hash and build timestamp are fixed; no secrets
+# are passed in build args or baked into layers.
+ARG DEBIAN_BASE=docker.io/library/debian:trixie-slim@sha256:110eb7328fd5fe79e6ffe98b9049db1d444f645f6978f5b3575aefdf998d4dea
+FROM ${DEBIAN_BASE}
+
+ARG UNBOUND_VERSION=1.26.3-0+deb13u1
+ARG DNS_ROOT_DATA_VERSION=2025080400~deb13u1
+ARG RSPAMD_LAB_REVISION=R02
+ARG UNBOUND_CONF_SHA256=unknown
+ARG RSPAMD_LAB_RECIPE_SHA256=unknown
+
+LABEL org.opencontainers.image.title="rspamd-lab-unbound" \
+      org.opencontainers.image.description="Minimal Debian trixie-slim recursive Unbound resolver for the Rspamd Podman lab" \
+      org.opencontainers.image.version="${UNBOUND_VERSION}" \
+      org.opencontainers.image.revision="${RSPAMD_LAB_REVISION}" \
+      org.opencontainers.image.licenses="BSD-3-Clause AND Debian" \
+      io.rspamd-lab.revision="${RSPAMD_LAB_REVISION}" \
+      io.rspamd-lab.unbound-conf-sha256="${UNBOUND_CONF_SHA256}" \
+      io.rspamd-lab.recipe-sha256="${RSPAMD_LAB_RECIPE_SHA256}"
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      "unbound=${UNBOUND_VERSION}" \
+      "dns-root-data=${DNS_ROOT_DATA_VERSION}" \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /var/log/apt/* /var/log/dpkg.log \
+ && rm -f /etc/unbound/unbound.conf.d/*.conf
+
+COPY unbound.conf /etc/unbound/unbound.conf
+RUN chmod 0644 /etc/unbound/unbound.conf \
+ && unbound-checkconf /etc/unbound/unbound.conf
+
+USER unbound
+EXPOSE 5335/tcp 5335/udp
+ENTRYPOINT ["/usr/sbin/unbound", "-d", "-c", "/etc/unbound/unbound.conf"]

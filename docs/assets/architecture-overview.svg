@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1220 900" width="1220" height="900" role="img" aria-labelledby="title desc">
+  <title id="title">podman-rspamd — global architecture</title>
+  <desc id="desc">Global view of the rootless Podman deployment: external MTA, administrator and Internet DNS, loopback published ports, private bridge network with Rspamd, Redis and Unbound containers, named volumes, Podman secrets, configuration mounts and Quadlet units.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#1f2937"/>
+    </marker>
+    <marker id="arrow-blue" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#1f4e79"/>
+    </marker>
+    <marker id="arrow-orange" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#b45309"/>
+    </marker>
+    <marker id="arrow-purple" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#6b21a8"/>
+    </marker>
+    <marker id="arrow-grey" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#4b5563"/>
+    </marker>
+    <style>
+      .t { font-family: "Segoe UI", Arial, Helvetica, sans-serif; fill: #111827; }
+      .title { font-size: 24px; font-weight: 700; }
+      .sub { font-size: 13px; fill: #4b5563; }
+      .box-title { font-size: 15px; font-weight: 700; }
+      .box-text { font-size: 12.5px; fill: #1f2937; }
+      .small { font-size: 11.5px; fill: #374151; }
+      .label { font-size: 11.5px; fill: #111827; paint-order: stroke; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round; }
+      .host { fill: #fbfcfd; stroke: #64748b; stroke-width: 1.6; stroke-dasharray: 8 5; }
+      .net { fill: #f0f7ff; stroke: #2563eb; stroke-width: 1.8; stroke-dasharray: 6 4; }
+      .svc { fill: #eaf2fb; stroke: #1f4e79; stroke-width: 2; }
+      .vol { fill: #fff4e5; stroke: #b45309; stroke-width: 2; }
+      .sec { fill: #f5eefe; stroke: #6b21a8; stroke-width: 2; }
+      .cfg { fill: #f3f4f6; stroke: #4b5563; stroke-width: 1.6; }
+      .ext { fill: #f9fafb; stroke: #6b7280; stroke-width: 1.6; stroke-dasharray: 5 4; }
+      .quad { fill: #f8fafc; stroke: #475569; stroke-width: 1.8; }
+      .flow { stroke: #1f2937; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+      .flow-blue { stroke: #1f4e79; stroke-width: 1.8; fill: none; marker-end: url(#arrow-blue); }
+      .flow-orange { stroke: #b45309; stroke-width: 1.8; fill: none; marker-end: url(#arrow-orange); }
+      .flow-purple { stroke: #6b21a8; stroke-width: 1.8; fill: none; marker-end: url(#arrow-purple); stroke-dasharray: 6 4; }
+      .flow-grey { stroke: #4b5563; stroke-width: 1.6; fill: none; marker-end: url(#arrow-grey); stroke-dasharray: 6 4; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1220" height="900" fill="#ffffff"/>
+  <text class="t title" x="24" y="36">podman-rspamd — global architecture (rootless Podman + Quadlet, R04)</text>
+  <text class="t sub" x="24" y="56">Verified runtime: Rspamd 4.3.5 · Redis 8.12.2 · Unbound 1.26.3 · Debian trixie-slim · no Docker/Compose · no privileged containers</text>
+
+  <!-- External actors -->
+  <rect class="ext" x="20" y="100" width="195" height="86" rx="10"/>
+  <text class="t box-title" x="34" y="126">MTA / Milter client</text>
+  <text class="t box-text" x="34" y="147">Sendmail/Milter v6</text>
+  <text class="t box-text" x="34" y="165">synthetic test: benign/GTUBE</text>
+
+  <rect class="ext" x="20" y="205" width="195" height="86" rx="10"/>
+  <text class="t box-title" x="34" y="231">Administrator / HTTP client</text>
+  <text class="t box-text" x="34" y="252">scans · controller UI/API</text>
+  <text class="t box-text" x="34" y="270">systemctl --user · scripts</text>
+
+  <rect class="ext" x="20" y="400" width="195" height="116" rx="10"/>
+  <text class="t box-title" x="34" y="426">Internet DNS</text>
+  <text class="t box-text" x="34" y="447">root / TLD / authoritative</text>
+  <text class="t box-text" x="34" y="465">RBL · URIBL · SURBL · DNSWL</text>
+  <text class="t box-text" x="34" y="483">Spamhaus test points</text>
+  <text class="t small" x="34" y="504">UDP/TCP 53 via Podman NAT</text>
+
+  <!-- Host boundary -->
+  <rect class="host" x="250" y="78" width="950" height="790" rx="16"/>
+  <text class="t box-title" x="270" y="104">Linux host — rootless user session (systemd --user, cgroup v2, Podman 5.4.2)</text>
+  <text class="t small" x="270" y="123">No rootful Podman · no Docker Engine/Compose · runtime data on native Linux filesystem</text>
+
+  <!-- Loopback ports -->
+  <rect class="cfg" x="270" y="150" width="215" height="132" rx="10"/>
+  <text class="t box-title" x="284" y="175">Loopback published ports</text>
+  <text class="t box-text" x="284" y="198">127.0.0.1:11332 → 11332/tcp</text>
+  <text class="t small" x="284" y="215">proxy / Milter only</text>
+  <text class="t box-text" x="284" y="238">127.0.0.1:11333 → 11333/tcp</text>
+  <text class="t small" x="284" y="255">normal worker /checkv2</text>
+  <text class="t box-text" x="284" y="274">127.0.0.1:11334 → 11334/tcp</text>
+
+  <!-- Secrets -->
+  <rect class="sec" x="270" y="300" width="215" height="150" rx="10"/>
+  <text class="t box-title" x="284" y="325">Podman secrets (0444)</text>
+  <text class="t box-text" x="284" y="347">controller-auth (PBKDF2)</text>
+  <text class="t box-text" x="284" y="365">redis-client-auth</text>
+  <text class="t box-text" x="284" y="383">redis-server-auth</text>
+  <text class="t small" x="284" y="405">generated locally; no defaults</text>
+  <text class="t small" x="284" y="421">never stored in Git or logs</text>
+  <text class="t small" x="284" y="437">includes use try=false</text>
+
+  <!-- State dir -->
+  <rect class="cfg" x="270" y="468" width="215" height="150" rx="10"/>
+  <text class="t box-title" x="284" y="493">Local state (native FS)</text>
+  <text class="t box-text" x="284" y="515">~/podman-rspamd/config/</text>
+  <text class="t small" x="284" y="533">local.d (base + profile) ro</text>
+  <text class="t small" x="284" y="549">healthchecks (liveness scripts)</text>
+  <text class="t box-text" x="284" y="571">~/podman-rspamd/secrets/</text>
+  <text class="t small" x="284" y="589">0700 dir · 0600 password files</text>
+  <text class="t small" x="284" y="606">controller-password, redis-password</text>
+
+  <!-- Quadlet box -->
+  <rect class="quad" x="270" y="710" width="910" height="140" rx="10"/>
+  <text class="t box-title" x="286" y="735">Quadlet sources → systemd --user units (6)</text>
+  <text class="t box-text" x="286" y="757">podman-rspamd-rspamd.service · podman-rspamd-redis.service · podman-rspamd-unbound.service</text>
+  <text class="t box-text" x="286" y="776">podman-rspamd-net-network.service · podman-rspamd-rspamd-data-volume.service · podman-rspamd-redis-data-volume.service</text>
+  <text class="t box-text" x="286" y="798">Pull=never · images pinned by @sha256 digest · DefaultDependencies=false · Restart=on-failure · HealthOnFailure=kill · Wants= (not Requires=) for Redis/Unbound</text>
+  <text class="t small" x="286" y="819">Liveness: Rspamd /ping · Redis authenticated PING · Unbound TCP 5335.   Readiness: host probe authenticated /ready (401/401/200 verified).</text>
+  <text class="t small" x="286" y="836">Unbound: read-only rootfs, cap-drop ALL.   Rspamd: cap-drop ALL, local.d/healthcheck ro.   All: no-new-privileges, private network.</text>
+
+  <!-- Private network -->
+  <rect class="net" x="510" y="140" width="670" height="490" rx="14"/>
+  <text class="t box-title" x="528" y="166">Private bridge network: podman-rspamd-net — 10.222.0.0/24 (gateway 10.222.0.1, aardvark-dns)</text>
+  <text class="t small" x="528" y="184">Redis and Unbound are internal only — no host port is published for them.</text>
+
+  <!-- Rspamd -->
+  <rect class="svc" x="790" y="200" width="365" height="160" rx="10"/>
+  <text class="t box-title" x="806" y="226">podman-rspamd-rspamd</text>
+  <text class="t box-text" x="806" y="246">10.222.0.4 · UID 11333 (_rspamd) · cap-drop ALL</text>
+  <text class="t box-text" x="806" y="264">localhost/podman-rspamd@sha256:7699a5bb…</text>
+  <text class="t small" x="806" y="282">derived metadata-only image of official rspamd/rspamd 4.3.5 (Debian)</text>
+  <text class="t box-text" x="806" y="304">Workers: proxy/Milter 11332 · normal 11333 · controller 11334</text>
+  <text class="t box-text" x="806" y="323">local.d ro · limits: allow_file_and_shm_inputs=false</text>
+  <text class="t box-text" x="806" y="342">controller: secret password · secure_ip=192.0.2.1</text>
+
+  <!-- Rspamd volume -->
+  <rect class="vol" x="790" y="374" width="365" height="46" rx="8"/>
+  <text class="t box-text" x="806" y="394">Named volume podman-rspamd-rspamd-data → /var/lib/rspamd</text>
+  <text class="t small" x="806" y="411">owner 11333:11333 · mode 0750 · native Linux filesystem</text>
+
+  <!-- Redis -->
+  <rect class="svc" x="530" y="442" width="255" height="140" rx="10"/>
+  <text class="t box-title" x="546" y="468">podman-rspamd-redis</text>
+  <text class="t box-text" x="546" y="488">10.222.0.3:6379 (internal)</text>
+  <text class="t box-text" x="546" y="506">official redis 8.12.2 (Debian)</text>
+  <text class="t small" x="546" y="524">sha256:2b35f3c1… · requirepass via secret</text>
+  <text class="t small" x="546" y="541">protected-mode yes · no published port</text>
+  <text class="t small" x="546" y="558">process redis UID 999 · NoNewPrivileges</text>
+  <text class="t small" x="546" y="575">healthcheck: auth PING</text>
+
+  <!-- Redis volume -->
+  <rect class="vol" x="530" y="594" width="255" height="26" rx="6"/>
+  <text class="t small" x="542" y="612">volume podman-rspamd-redis-data → /data (AOF/RDB)</text>
+
+  <!-- Unbound -->
+  <rect class="svc" x="825" y="442" width="330" height="140" rx="10"/>
+  <text class="t box-title" x="841" y="468">podman-rspamd-unbound</text>
+  <text class="t box-text" x="841" y="488">10.222.0.2:5335 (udp+tcp, internal)</text>
+  <text class="t box-text" x="841" y="506">localhost/rspamd-lab-unbound@sha256:62125614…</text>
+  <text class="t small" x="841" y="524">Unbound 1.26.3 · preserved homologated OCI image</text>
+  <text class="t small" x="841" y="541">read-only rootfs · cap-drop ALL · NoNewPrivileges</text>
+  <text class="t small" x="841" y="558">recursive from root hints · DNSSEC validator iterator</text>
+  <text class="t small" x="841" y="575">no forward-zone · access-control 10.222.0.0/24 only</text>
+
+  <!-- Arrows external to loopback -->
+  <path class="flow" d="M 215 143 L 266 185"/>
+  <text class="t label" x="222" y="158">Milter</text>
+  <path class="flow" d="M 215 248 L 266 248"/>
+  <text class="t label" x="222" y="240">HTTP / controller</text>
+
+  <!-- Loopback to Rspamd -->
+  <path class="flow-blue" d="M 485 200 L 786 250"/>
+  <text class="t label" x="590" y="211">rootlessport → published workers 11332-11334</text>
+
+  <!-- Rspamd to Redis -->
+  <path class="flow-blue" d="M 840 360 L 750 438"/>
+  <text class="t label" x="742" y="396">Redis protocol</text>
+  <text class="t label" x="742" y="412">port 6379</text>
+
+  <!-- Rspamd to Unbound -->
+  <path class="flow-blue" d="M 990 360 L 990 438"/>
+  <text class="t label" x="998" y="402">DNS 5335 (scoring lookups)</text>
+
+  <!-- Rspamd to volume -->
+  <path class="flow-orange" d="M 973 360 L 973 372"/>
+
+  <!-- Redis to volume -->
+  <path class="flow-orange" d="M 657 582 L 657 592"/>
+
+  <!-- Unbound to Internet -->
+  <path class="flow" d="M 825 520 C 770 650, 420 680, 218 486"/>
+  <text class="t label" x="392" y="672">DNS recursion + DNSSEC + RBL queries → UDP/TCP 53 via NAT</text>
+
+  <!-- Secrets to Rspamd/Redis -->
+  <path class="flow-purple" d="M 485 360 C 600 360, 680 400, 788 412"/>
+  <text class="t label" x="560" y="352">secrets → Rspamd / Redis (ro /run/secrets)</text>
+
+  <!-- State to Rspamd -->
+  <path class="flow-grey" d="M 485 520 C 640 520, 700 480, 786 452"/>
+  <text class="t label" x="566" y="532">config + healthchecks ro bind mounts</text>
+
+  <!-- Legend -->
+  <rect class="svc" x="530" y="660" width="18" height="12" rx="2"/>
+  <text class="t small" x="554" y="671">container / network</text>
+  <rect class="vol" x="690" y="660" width="18" height="12" rx="2"/>
+  <text class="t small" x="714" y="671">named volume</text>
+  <rect class="sec" x="806" y="660" width="18" height="12" rx="2"/>
+  <text class="t small" x="830" y="671">secret</text>
+  <rect class="cfg" x="890" y="660" width="18" height="12" rx="2"/>
+  <text class="t small" x="914" y="671">host config/state</text>
+  <rect class="ext" x="1022" y="660" width="18" height="12" rx="2"/>
+  <text class="t small" x="1046" y="671">external</text>
+
+  <text class="t sub" x="24" y="886">Source: docs/assets/architecture-overview.svg · Scope: runtime topology verified by tests/isolated_e2e.sh · Solid arrows = data traffic; dashed arrows = configuration/secret relationship.</text>
+</svg>

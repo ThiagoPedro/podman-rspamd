@@ -1,0 +1,8 @@
+# Persistent Rspamd data (/var/lib/rspamd: Bayes/history state, maps, sockets).
+[Volume]
+VolumeName=podman-rspamd-rspamd-data
+Label=io.github.thiagopedro.podman-rspamd.project=podman-rspamd
+Label=io.github.thiagopedro.podman-rspamd.revision=R04
+
+[Quadlet]
+DefaultDependencies=false

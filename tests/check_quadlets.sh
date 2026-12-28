@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Validate the versioned Quadlet sources:
+#   1. generate systemd units into a temporary directory with the Podman
+#      Quadlet generator (QUADLET_UNIT_DIRS, no effect on the user manager);
+#   2. assert images are digest-pinned, ports are loopback-only, secrets,
+#      volumes, healthchecks and hardening options are present, and no
+#      prohibited/unsafe option is generated;
+#   3. run `systemd-analyze verify` on the generated units (when available).
+# Nothing is installed, started or modified outside the temporary directory.
+set -uo pipefail
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PROJECT_DIR="$(cd "${TESTS_DIR}/.." && pwd -P)"
+# shellcheck source=../scripts/common.sh
+source "${PROJECT_DIR}/scripts/common.sh"
+set +e
+
+PASS=0
+FAIL=0
+ok() { PASS=$((PASS + 1)); printf 'OK   %s\n' "$*"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$*"; }
+expect_contains() {
+  local desc="$1" needle="$2" haystack="$3"
+  if grep -Fq -- "$needle" <<<"$haystack"; then ok "$desc"; else bad "$desc (missing '$needle')"; fi
+}
+expect_not_contains() {
+  local desc="$1" needle="$2" haystack="$3"
+  if grep -Fq -- "$needle" <<<"$haystack"; then bad "$desc (unexpected '$needle')"; else ok "$desc"; fi
+}
+
+RSPAMD_DIGEST="$(lock_required "$PODMAN_RSPAMD_IMAGE_LOCK" PODMAN_RSPAMD_IMAGE_DIGEST)"
+UNBOUND_DIGEST="$(lock_required "$UNBOUND_IMAGE_LOCK" UNBOUND_IMAGE_DIGEST)"
+
+GENERATOR=""
+for cand in /usr/lib/systemd/user-generators/podman-user-generator /usr/libexec/podman/quadlet; do
+  if [[ -x "$cand" ]]; then GENERATOR="$cand"; break; fi
+done
+[[ -n "$GENERATOR" ]] || { echo "Quadlet generator not found (install podman >= 4.4 / systemd user generator)." >&2; exit 2; }
+
+mkdir -p "${TMPDIR:-${HOME}/.cache}" 2>/dev/null || true
+WORK="$(mktemp -d "${TMPDIR:-${HOME}/.cache}/podman-rspamd-quadlet.XXXXXX")"
+trap 'rm -rf -- "$WORK"' EXIT
+mkdir -p "${WORK}/quadlets" "${WORK}/out"
+cp "${PROJECT_DIR}"/quadlet/podman-rspamd-*.container \
+   "${PROJECT_DIR}"/quadlet/podman-rspamd-*.network \
+   "${PROJECT_DIR}"/quadlet/podman-rspamd-*.volume "${WORK}/quadlets/"
+for f in "${QUADLET_FILES[@]}"; do
+  [[ -f "${WORK}/quadlets/${f}" ]] && ok "Quadlet source present: ${f}" || bad "Quadlet source missing: ${f}"
+done
+
+# 1) Generate units with the real Podman Quadlet generator into a temp dir.
+if [[ "$GENERATOR" == */podman-user-generator ]]; then
+  QUADLET_UNIT_DIRS="${WORK}/quadlets" "$GENERATOR" "${WORK}/out" "${WORK}/out" "${WORK}/out" >"${WORK}/gen.out" 2>"${WORK}/gen.err"
+else
+  echo "Unsupported generator layout: ${GENERATOR}" >&2
+  exit 2
+fi
+gen_rc=$?
+if [[ "$gen_rc" -eq 0 ]]; then ok "Podman Quadlet generator exited 0 (all source files parsed)"; else bad "Quadlet generator failed (rc=${gen_rc})"; sed 's/^/  gen-err: /' "${WORK}/gen.err"; fi
+[[ -s "${WORK}/gen.err" ]] && { bad "Quadlet generator reported diagnostics"; sed 's/^/  gen-err: /' "${WORK}/gen.err"; } || ok "Quadlet generator produced no diagnostics"
+
+expected_services=(
+  "podman-rspamd-net-network.service"
+  "podman-rspamd-rspamd-data-volume.service"
+  "podman-rspamd-redis-data-volume.service"
+  "podman-rspamd-unbound.service"
+  "podman-rspamd-redis.service"
+  "podman-rspamd-rspamd.service"
+)
+for svc in "${expected_services[@]}"; do
+  [[ -s "${WORK}/out/${svc}" ]] && ok "Generated unit: ${svc}" || bad "Missing generated unit: ${svc}"
+done
+for svc in podman-rspamd-rspamd.service podman-rspamd-redis.service podman-rspamd-unbound.service; do
+  if [[ -L "${WORK}/out/default.target.wants/${svc}" ]]; then ok "Generated default.target.wants symlink: ${svc}"; else bad "Missing default.target.wants symlink: ${svc}"; fi
+done
+
+# 2) Inspect generated ExecStart commands.
+rspamd_exec="$(grep -m1 '^ExecStart=' "${WORK}/out/podman-rspamd-rspamd.service")"
+redis_exec="$(grep -m1 '^ExecStart=' "${WORK}/out/podman-rspamd-redis.service")"
+unbound_exec="$(grep -m1 '^ExecStart=' "${WORK}/out/podman-rspamd-unbound.service")"
+net_exec="$(grep -m1 '^ExecStart=' "${WORK}/out/podman-rspamd-net-network.service")"
+rspamd_vol_exec="$(grep -m1 '^ExecStart=' "${WORK}/out/podman-rspamd-rspamd-data-volume.service")"
+redis_vol_exec="$(grep -m1 '^ExecStart=' "${WORK}/out/podman-rspamd-redis-data-volume.service")"
+all_exec="${rspamd_exec}"$'\n'"${redis_exec}"$'\n'"${unbound_exec}"$'\n'"${net_exec}"$'\n'"${rspamd_vol_exec}"$'\n'"${redis_vol_exec}"
+
+expect_contains "Rspamd unit uses native /usr/bin/podman run" "ExecStart=/usr/bin/podman run --name podman-rspamd-rspamd" "$rspamd_exec"
+expect_contains "Rspamd unit uses the digest-pinned derived image from the lock" "localhost/podman-rspamd@${RSPAMD_DIGEST}" "$rspamd_exec"
+expect_contains "Rspamd unit sets --pull never (no automatic updates)" "--pull never" "$rspamd_exec"
+expect_contains "Rspamd unit attaches to private network podman-rspamd-net" "--network podman-rspamd-net" "$rspamd_exec"
+expect_contains "Rspamd unit static IP 10.222.0.4" "--ip 10.222.0.4" "$rspamd_exec"
+expect_contains "Rspamd unit publishes Milter only on 127.0.0.1:11332" "--publish 127.0.0.1:11332:11332" "$rspamd_exec"
+expect_contains "Rspamd unit publishes normal worker only on 127.0.0.1:11333" "--publish 127.0.0.1:11333:11333" "$rspamd_exec"
+expect_contains "Rspamd unit publishes controller only on 127.0.0.1:11334" "--publish 127.0.0.1:11334:11334" "$rspamd_exec"
+expect_not_contains "Rspamd unit has no wildcard publish" "0.0.0.0" "$rspamd_exec"
+expect_contains "Rspamd unit mounts named volume at /var/lib/rspamd" "-v podman-rspamd-rspamd-data:/var/lib/rspamd" "$rspamd_exec"
+expect_contains "Rspamd unit mounts local.d read-only" "%h/podman-rspamd/config/rspamd/local.d:/etc/rspamd/local.d:ro" "$rspamd_exec"
+expect_contains "Rspamd unit mounts liveness script read-only" "%h/podman-rspamd/config/healthchecks/rspamd-liveness.sh:/etc/podman-rspamd/rspamd-liveness.sh:ro" "$rspamd_exec"
+expect_contains "Rspamd unit mounts controller auth secret" "--secret podman-rspamd-controller-auth" "$rspamd_exec"
+expect_contains "Rspamd unit mounts Redis client auth secret" "--secret podman-rspamd-redis-client-auth" "$rspamd_exec"
+expect_contains "Rspamd unit drops all capabilities" "--cap-drop all" "$rspamd_exec"
+expect_contains "Rspamd unit sets no-new-privileges" "--security-opt=no-new-privileges" "$rspamd_exec"
+expect_contains "Rspamd unit healthcheck runs liveness script" '--health-cmd "/bin/bash /etc/podman-rspamd/rspamd-liveness.sh"' "$rspamd_exec"
+expect_contains "Rspamd unit healthcheck failure kills container" "--health-on-failure kill" "$rspamd_exec"
+
+expect_contains "Redis unit uses the digest-pinned official Redis image" "${REDIS_IMAGE}" "$redis_exec"
+expect_contains "Redis unit sets --pull never" "--pull never" "$redis_exec"
+expect_contains "Redis unit attaches to private network" "--network podman-rspamd-net" "$redis_exec"
+expect_contains "Redis unit static IP 10.222.0.3" "--ip 10.222.0.3" "$redis_exec"
+expect_contains "Redis unit mounts server auth secret" "--secret podman-rspamd-redis-server-auth" "$redis_exec"
+expect_contains "Redis unit mounts named volume /data" "-v podman-rspamd-redis-data:/data" "$redis_exec"
+expect_contains "Redis unit sets no-new-privileges" "--security-opt=no-new-privileges" "$redis_exec"
+expect_not_contains "Redis unit publishes no port" "--publish" "$redis_exec"
+expect_not_contains "Redis unit has no privileged flag" "--privileged" "$redis_exec"
+expect_contains "Redis unit healthcheck runs authenticated PING script" "--health-cmd \"/bin/bash /etc/podman-rspamd/redis-healthcheck.sh\"" "$redis_exec"
+
+expect_contains "Unbound unit uses the locked local Unbound digest" "localhost/rspamd-lab-unbound@${UNBOUND_DIGEST}" "$unbound_exec"
+expect_contains "Unbound unit sets --pull never" "--pull never" "$unbound_exec"
+expect_contains "Unbound unit static IP 10.222.0.2" "--ip 10.222.0.2" "$unbound_exec"
+expect_contains "Unbound unit runs with read-only rootfs" "--read-only" "$unbound_exec"
+expect_contains "Unbound unit drops all capabilities" "--cap-drop all" "$unbound_exec"
+expect_contains "Unbound unit sets no-new-privileges" "--security-opt=no-new-privileges" "$unbound_exec"
+expect_not_contains "Unbound unit publishes no port" "--publish" "$unbound_exec"
+expect_contains "Unbound unit healthcheck runs TCP 5335 script" "--health-cmd \"/bin/bash /etc/podman-rspamd/unbound-healthcheck.sh\"" "$unbound_exec"
+
+expect_contains "Network unit creates podman-rspamd-net bridge 10.222.0.0/24" "podman network create --ignore --driver bridge --subnet 10.222.0.0/24 --gateway 10.222.0.1" "$net_exec"
+expect_contains "Network unit labels project/revision" "io.github.thiagopedro.podman-rspamd.revision=R04" "$net_exec"
+expect_contains "Rspamd data volume unit creates named volume" "podman volume create" "$rspamd_vol_exec"
+expect_contains "Rspamd data volume name" "podman-rspamd-rspamd-data" "$rspamd_vol_exec"
+expect_contains "Redis data volume unit creates named volume" "podman volume create" "$redis_vol_exec"
+expect_contains "Redis data volume name" "podman-rspamd-redis-data" "$redis_vol_exec"
+
+# Forbidden / unsafe patterns in any generated command.
+expect_not_contains "No Docker runtime in generated ExecStart" "docker " "$all_exec"
+expect_not_contains "No --privileged in generated ExecStart" "--privileged" "$all_exec"
+expect_not_contains "No host networking in generated ExecStart" "--network host" "$all_exec"
+expect_not_contains "No host networking (=) in generated ExecStart" "--network=host" "$all_exec"
+expect_not_contains "No cap-add in generated ExecStart" "--cap-add" "$all_exec"
+expect_not_contains "No AutoUpdate label in generated ExecStart" "io.containers.autoupdate" "$all_exec"
+expect_not_contains "No floating latest tag in generated ExecStart" ":latest" "$all_exec"
+expect_not_contains "No implicit podman-user-wait-network-online dependency" "podman-user-wait-network-online" "$(cat "${WORK}/out"/podman-rspamd-*.service)"
+
+# Every image reference in generated ExecStart lines must be pinned by digest.
+while IFS= read -r ref; do
+  [[ -z "$ref" ]] && continue
+  if [[ "$ref" == *@sha256:* ]]; then ok "Generated image reference is digest-pinned: ${ref%% *}"; else bad "Unpinned image reference generated: ${ref}"; fi
+done < <(grep -hoE '(localhost|docker\.io)/[a-z0-9._/-]+(@sha256:[0-9a-f]{64}|:[A-Za-z0-9._-]+)' <<<"$all_exec" | sort -u)
+
+# 3) Validate generated units with systemd-analyze when available.
+if command -v systemd-analyze >/dev/null 2>&1; then
+  verify_out="$(SYSTEMD_UNIT_PATH="${WORK}/out:" systemd-analyze verify --man=no "${WORK}/out"/podman-rspamd-*.service 2>&1)"; verify_rc=$?
+  if [[ "$verify_rc" -eq 0 && -z "$verify_out" ]]; then
+    ok "systemd-analyze verify accepts the generated units"
+  else
+    bad "systemd-analyze verify reported problems (rc=${verify_rc})"
+    printf '%s\n' "$verify_out" | sed 's/^/  verify: /'
+  fi
+else
+  bad "systemd-analyze not available for unit verification"
+fi
+
+echo "== SUMMARY"
+printf 'checks_passed=%s checks_failed=%s\n' "$PASS" "$FAIL"
+[[ "$FAIL" -eq 0 ]]

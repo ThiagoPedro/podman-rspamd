@@ -1,0 +1,23 @@
+# The Containerfile only adds OCI labels on top of the pinned official image.
+# Keep the build context minimal and never send VCS metadata, docs, tests,
+# secrets, local runtime state or binary artifacts to the builder.
+.git
+.github
+docs
+examples
+tests
+config
+images
+quadlet
+scripts
+secrets
+dist
+*.md
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.sha256
+*.log
+*.pyc
+__pycache__

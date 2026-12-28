@@ -1,0 +1,31 @@
+# Runtime state, credentials and local overrides (never commit)
+secrets/
+*.secret
+*.pem
+*.key
+.env
+.env.*
+# Local runtime directory if the repository is cloned inside it
+podman-rspamd/
+# Distribution artifacts: OCI archives, backups and bundles stay outside the tree
+dist/
+out/
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.tar.sha256
+backups/
+*.bak
+# Logs and Python caches
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

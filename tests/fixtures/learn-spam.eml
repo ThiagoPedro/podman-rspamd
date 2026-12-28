@@ -1,0 +1,12 @@
+From: Podman Rspamd Spam <spam@podman-rspamd.invalid>
+To: Podman Rspamd Recipient <recipient@podman-rspamd.invalid>
+Subject: Synthetic spam training message for podman-rspamd tests
+Date: Mon, 28 Dec 2026 08:00:03 +0000
+Message-ID: <learn-spam-podman-rspamd@podman-rspamd.invalid>
+Received: from client.podman-rspamd.invalid (client.podman-rspamd.invalid [192.0.2.11])
+	by mx.podman-rspamd.invalid with ESMTP id learn-spam-synthetic-001
+	for <recipient@podman-rspamd.invalid>; Mon, 28 Dec 2026 08:00:03 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Synthetic spam training fixture for the podman-rspamd Bayes test. Click now, limited offer, fake prize, no real content.

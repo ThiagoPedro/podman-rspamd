@@ -1,0 +1,52 @@
+# Quadlet units
+
+Versionable Podman Quadlet definitions for rootless Podman 5.4.2+ with
+`systemd --user`. `scripts/install.sh` copies only these `podman-rspamd-*` files
+to `~/.config/containers/systemd/` and runs `systemctl --user daemon-reload`;
+the generated units are validated and are not enabled with `systemctl enable`
+(the `[Install] WantedBy=default.target` section is applied by the Quadlet
+generator).
+
+| File | Resource / generated unit | Key points |
+| --- | --- | --- |
+| `podman-rspamd-net.network` | network `podman-rspamd-net` / `podman-rspamd-net-network.service` | private bridge `10.222.0.0/24`, gateway `10.222.0.1`, project/revision labels, internal DNS |
+| `podman-rspamd-rspamd-data.volume` | volume `podman-rspamd-rspamd-data` / `podman-rspamd-rspamd-data-volume.service` | mounted at `/var/lib/rspamd` (Bayes/history state) |
+| `podman-rspamd-redis-data.volume` | volume `podman-rspamd-redis-data` / `podman-rspamd-redis-data-volume.service` | mounted at `/data` (AOF + RDB) |
+| `podman-rspamd-unbound.container` | container `podman-rspamd-unbound` / `podman-rspamd-unbound.service` | locked Unbound digest `sha256:62125614…`, `IP=10.222.0.2`, `ReadOnly=true`, `DropCapability=ALL`, `NoNewPrivileges=true`, no published ports, recursive resolver |
+| `podman-rspamd-redis.container` | container `podman-rspamd-redis` / `podman-rspamd-redis.service` | official Redis digest `sha256:2b35f3c1…`, `IP=10.222.0.3`, `NoNewPrivileges=true`, secret `requirepass` config file, `/data` volume, authenticated PING healthcheck, no published ports |
+| `podman-rspamd-rspamd.container` | container `podman-rspamd-rspamd` / `podman-rspamd-rspamd.service` | derived `localhost/podman-rspamd@sha256:7699a5bb…`, `IP=10.222.0.4`, `127.0.0.1:11332-11334`, `NoNewPrivileges=true`, `DropCapability=ALL`, read-only `local.d`, two secrets, liveness `/ping` healthcheck, `Wants=` Redis/Unbound |
+
+## Design decisions
+
+- **`[Quadlet] DefaultDependencies=false` on every unit:** images are
+  pre-pulled/verified (`Pull=never`), so units do not wait for
+  `podman-user-wait-network-online.service`, which is not active on every
+  minimal/user systemd environment.
+- **Digest pins only:** `Pull=never` and `@sha256:` references everywhere; no
+  `AutoUpdate`. `scripts/install.sh` ensures and verifies the images against
+  `images/rspamd/image.lock` and `images/unbound/image.lock` before installing
+  the units.
+- **`Secret=`:** Podman mounts secrets at `/run/secrets/<name>` (0444). The
+  controller and Redis client includes use `try=false` so a missing secret
+  fails closed; Redis receives the server secret as its first config file
+  (`requirepass`).
+- **Liveness × readiness:** Rspamd `HealthCmd` covers only liveness (`/ping`,
+  no auth). Readiness (`/ready`, authenticated) is checked on the host by
+  `config/healthchecks/rspamd-readiness.py` (used by `scripts/start.sh`).
+- **Named volumes survive `systemctl --user stop`:** the generated
+  `ExecStop` removes the container (`podman rm -v -f -i`) but named volumes are
+  not removed.
+- **Loopback only:** only Rspamd worker ports are published, on `127.0.0.1`;
+  Redis and Unbound are private to `podman-rspamd-net`.
+- **No unsafe options:** no `--privileged`, no host networking, no wildcard
+  publish, no `chmod 777`, no recursive ownership changes.
+
+Validate the units without installing them:
+
+```bash
+bash tests/check_quadlets.sh
+```
+
+That test runs the real Podman Quadlet generator against a temporary copy of
+these files, inspects the generated `ExecStart` commands and runs
+`systemd-analyze verify`.

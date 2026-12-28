@@ -1,0 +1,126 @@
+podman-rspamd
+Copyright (c) podman-rspamd contributors
+
+License identification of the repository
+========================================
+
+The original content of this repository -- configuration templates, script
+sources, Quadlet units, tests, documentation and diagrams -- is licensed under
+the Apache License, Version 2.0 (see LICENSE). The pre-existing LICENSE file is
+preserved unchanged. This NOTICE does not relicense any third-party component
+and does not grant rights to upstream trademarks or binaries beyond their own
+licenses.
+
+The source tree contains configuration, scripts, documentation and pinned image
+digests for third-party software that is NOT redistributed in this repository.
+Third-party components remain under their own licenses. Tags, digests and
+labels below identify upstream artifacts; they are not a statement that this
+project owns or may redistribute them.
+
+Binary/image redistribution gate
+================================
+
+No OCI archive, container image, package or release is published by this
+revision. Redistribution of built images or OCI archives is allowed only after
+validating and satisfying all upstream redistribution obligations, including:
+
+- Rspamd: Apache-2.0 (preserve license/notices and attribution);
+- FastText language-identification model bundled in the Rspamd image:
+  CC BY-SA 3.0 (attribution and share-alike obligations for the model);
+- Debian base/rootfs and packages: the applicable DFSG licenses of each
+  package (copyright notices and, where required, corresponding source);
+- Unbound: BSD-3-Clause (retain copyright notice, conditions and disclaimer)
+  plus Debian base/package obligations for the Unbound OCI archive;
+- Redis: not redistributed by this project; separately tri-licensed upstream.
+
+The OCI label org.opencontainers.image.licenses=Apache-2.0 on the derived
+podman-rspamd image identifies the project's own metadata/contribution only; it
+does not override or replace the licenses of the upstream runtime layers it
+wraps. See the licensing gate in docs/OCI_DISTRIBUTION.md.
+
+================================================================================
+Upstream components and acknowledgements
+================================================================================
+
+Rspamd
+  Project:   https://rspamd.com/  -  https://github.com/rspamd/rspamd
+  Image:     https://github.com/rspamd/rspamd-docker (docker.io/rspamd/rspamd)
+  License:   Apache License 2.0 (Rspamd); the image documentation also notes
+             the bundled FastText language-identification model under
+             Creative Commons Attribution-ShareAlike 3.0 (CC BY-SA 3.0) and
+             Debian package licenses for the base system.
+  Notes:     The derived podman-rspamd image is a metadata-only OCI derivative
+             of the official rspamd/rspamd image pinned by digest. Its runtime
+             layers are identical to the official image and include Rspamd,
+             the bundled FastText model and Debian packages under their own
+             licenses. The project's Apache-2.0 label covers its own added
+             metadata/contribution, not the upstream payload.
+
+Redis
+  Project:   https://redis.io/  -  https://github.com/redis/redis
+  Image:     docker.io/library/redis (Docker Official Image, Debian-based)
+  License:   Redis 8.x is distributed upstream under a tri-license choice of
+             AGPLv3, RSALv2 or SSPLv1 (see the upstream LICENSE.txt); the
+             Debian base image and packages carry their own licenses.
+  Notes:     Redis is used as a separate, digest-pinned container pulled by the
+             operator. Validate the license terms for your use case before
+             deployment; this repository does not redistribute Redis binaries.
+
+Unbound
+  Project:   https://nlnetlabs.nl/projects/unbound/about/  -  https://github.com/NLnetLabs/unbound
+  License:   BSD 3-Clause (Unbound) and Debian package/base licenses.
+  Notes:     The local Unbound image is built from Debian trixie-slim with
+             pinned Debian packages. Its OCI archive (standardized name
+             unbound_1.26.3-deb13u1-r02_oci.tar) is not stored in this
+             repository and is not published in any release or registry in
+             R04.1; it is supplied separately through an approved channel.
+             Redistribution of that archive requires preserving the BSD-3-
+             Clause notice and the Debian package/base license obligations.
+
+Debian
+  Project:   https://www.debian.org/
+  Base:      debian:trixie-slim (Docker Official Image, pinned by digest) and
+             Debian trixie packages.
+  Licenses:  Various DFSG-compatible licenses (see /usr/share/doc/*/copyright
+             in Debian packages).
+
+Podman, Buildah, Quadlet and containers projects
+  Projects:  https://github.com/containers/podman  -  https://docs.podman.io/
+             https://github.com/containers/PodmanHello (Apache-2.0)
+             https://github.com/containers/podlet (MPL-2.0)
+  License:   Podman, Buildah and PodmanHello are Apache-2.0; Podlet is MPL-2.0.
+  Notes:     No source code from these projects is copied into this repository.
+             Their documented conventions (Containerfile, rootless Podman,
+             Quadlet units, digest pinning, repository layout) were used as
+             references.
+
+Open Container Initiative (OCI) image-spec
+  Project:   https://github.com/opencontainers/image-spec
+  License:   Apache License 2.0
+  Notes:     OCI annotation/label conventions (org.opencontainers.image.*) are
+             used for image metadata.
+
+GitHub Container Registry documentation
+  Source:    https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry
+  Notes:     Referenced for future manual publication guidance only; no image
+             has been published by this project.
+
+================================================================================
+Container images used (pinned by digest in images/*/image.lock and scripts/common.sh)
+================================================================================
+
+Official Rspamd base image:
+  docker.io/rspamd/rspamd@sha256:1a6c426af1f1c3fa61f1e5d9e46d31ddda49b98dce0508a3811220b0b481ecf7
+
+Official Redis image:
+  docker.io/library/redis@sha256:2b35f3c18edf60c6c7ba74d3f1515c2bd975b1b7b67222d6f248f63bb123da7a
+
+Debian build base:
+  docker.io/library/debian:trixie-slim@sha256:110eb7328fd5fe79e6ffe98b9049db1d444f645f6978f5b3575aefdf998d4dea
+
+Derived project image (built from the official Rspamd image above):
+  localhost/podman-rspamd@sha256:7699a5bbf801e08688bce75d5de26a7017d1c8309ad0d81b68ef1f4ecd7fe186
+
+Homologated local Unbound image (built from Debian trixie-slim; see
+images/unbound/image.lock for the full identity):
+  localhost/rspamd-lab-unbound@sha256:62125614703f84798ebc8203a415f4784070348418f386fb7b9b011f497bb5de

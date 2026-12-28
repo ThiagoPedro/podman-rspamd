@@ -1,0 +1,31 @@
+# Normalize text files to LF in the repository and in working trees.
+* text=auto eol=lf
+
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.inc text eol=lf
+*.conf text eol=lf
+*.network text eol=lf
+*.volume text eol=lf
+*.container text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.eml text eol=lf
+*.svg text eol=lf
+Containerfile text eol=lf
+Makefile text eol=lf
+.editorconfig text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+.containerignore text eol=lf
+
+# Binary formats are never converted.
+*.tar binary
+*.tar.gz binary
+*.tgz binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary

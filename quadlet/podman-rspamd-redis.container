@@ -1,0 +1,39 @@
+# Redis 8.12.2 (official Debian trixie image, pinned by digest).
+# Private network only; authentication via Podman secret; persistence in the
+# named volume podman-rspamd-redis-data (/data, AOF + periodic RDB).
+[Unit]
+Description=podman-rspamd Redis 8.12.2 (private network 10.222.0.3:6379)
+Documentation=https://redis.io/docs/latest/
+Documentation=https://github.com/ThiagoPedro/podman-rspamd/blob/main/docs/IMAGES.md
+
+[Container]
+ContainerName=podman-rspamd-redis
+Image=docker.io/library/redis@sha256:2b35f3c18edf60c6c7ba74d3f1515c2bd975b1b7b67222d6f248f63bb123da7a
+Pull=never
+Network=podman-rspamd-net.network
+IP=10.222.0.3
+NetworkAlias=podman-rspamd-redis
+# The secret is a Redis config fragment with "requirepass <random>", mounted
+# read-only at /run/secrets/podman-rspamd-redis-server-auth (0444).
+Secret=podman-rspamd-redis-server-auth
+Volume=podman-rspamd-redis-data.volume:/data
+Volume=%h/podman-rspamd/config/healthchecks/redis.sh:/etc/podman-rspamd/redis-healthcheck.sh:ro
+Exec=redis-server /run/secrets/podman-rspamd-redis-server-auth --appendonly yes --save 60 1 --loglevel warning --bind 0.0.0.0 --protected-mode yes --dir /data
+NoNewPrivileges=true
+HealthCmd=/bin/bash /etc/podman-rspamd/redis-healthcheck.sh
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=5s
+HealthOnFailure=kill
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+
+[Quadlet]
+DefaultDependencies=false

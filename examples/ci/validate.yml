@@ -1,0 +1,52 @@
+# PROPOSAL ONLY — validation-only CI workflow (not active).
+#
+# This file intentionally lives under examples/ci/ instead of .github/workflows/
+# so it is NOT enabled automatically. Enabling CI requires maintainer approval:
+# copy it to .github/workflows/validate.yml in a reviewed pull request.
+#
+# It runs static and Quadlet-generation validation only. It does not log in to
+# any registry, does not push images, does not create releases, does not use
+# repository secrets and requests read-only permissions.
+name: validate
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static-and-quadlet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install Podman, Buildah and shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman buildah shellcheck
+
+      - name: ShellCheck (if available)
+        run: |
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -x scripts/*.sh tests/*.sh || true
+          fi
+
+      - name: Static checks (syntax, Containerfile policy, docs links, public-tree audit)
+        run: bash tests/static_checks.sh
+
+      - name: Quadlet generation and validation (temporary directory)
+        run: bash tests/check_quadlets.sh
+
+      # Runtime tests (tests/isolated_e2e.sh) are intentionally not part of this
+      # proposal: they require rootless Podman with cgroup v2, network egress for
+      # pulls/DNS and the external Unbound OCI archive. Add them only after a
+      # reviewed runner design that keeps those prerequisites explicit.

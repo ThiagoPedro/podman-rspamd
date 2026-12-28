@@ -1,0 +1,15 @@
+# Private bridge network for podman-rspamd (never published to the LAN/host).
+# Subnet 10.222.0.0/24 matches the access-control rule baked into the
+# homologated Unbound image; internal DNS (aardvark-dns) resolves container names.
+[Network]
+NetworkName=podman-rspamd-net
+Driver=bridge
+Subnet=10.222.0.0/24
+Gateway=10.222.0.1
+Label=io.github.thiagopedro.podman-rspamd.project=podman-rspamd
+Label=io.github.thiagopedro.podman-rspamd.revision=R04
+
+[Quadlet]
+# Images are pre-pulled/pinned (Pull=never); keep units decoupled from the
+# user wait-network unit, which is not started by every minimal/user systemd.
+DefaultDependencies=false

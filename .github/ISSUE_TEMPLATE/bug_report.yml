@@ -1,0 +1,87 @@
+name: Bug report
+description: Report a reproducible functional problem in podman-rspamd
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem. Remove secrets, credentials, real mail content and private hostnames from logs and configuration before posting. Security vulnerabilities must be reported privately (see SECURITY.md), not in this issue.
+  - type: input
+    id: version
+    attributes:
+      label: podman-rspamd version / commit
+      placeholder: "4.3.5-r04"
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment
+      options:
+        - Quadlet (scripts/install.sh + start.sh)
+        - Manual Quadlet installation
+        - Isolated test suite
+        - Standalone container
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Host environment
+      description: Distribution, kernel, Podman/Buildah versions, systemd version
+      placeholder: "Debian 13 (trixie), Podman 5.4.2, Buildah 1.39.3, systemd 257"
+    validations:
+      required: true
+  - type: dropdown
+    id: profile
+    attributes:
+      label: Configuration profile
+      options:
+        - deployment
+        - lab
+        - custom local.d overrides
+        - not applicable
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the problem and its impact.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Sanitized evidence
+      description: Relevant command output, test results or logs with secrets removed. Use tests/sanitized_config.py instead of raw rspamadm configdump.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and documentation before opening this report.
+          required: true
+        - label: I removed credentials, password hashes, real mail content and private host data from this report.
+          required: true
+        - label: This is not a security vulnerability (those are reported privately per SECURITY.md).
+          required: true
