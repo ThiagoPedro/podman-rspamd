@@ -5,6 +5,10 @@ Liveness (unauthenticated GET /ping inside the container) is the Podman
 HealthCmd. Readiness is the authenticated controller endpoint GET /ready,
 which Rspamd 4.3.5 exposes and which returns HTTP 200 {"success": true} once
 the controller worker is ready (HTTP 401 without or with a wrong password).
+IMPORTANT: /ready reflects the controller worker only, NOT Redis availability
+(or Unbound/DNS/end-to-end mail processing). Rspamd can stay ready during a
+Redis outage with cached dynamic state while Dynconf/history/Hyperscan-refresh/
+Bayes writes fail; monitor Redis health and memory separately.
 
 The controller password is read at runtime from the local 0600 file (never
 printed, never passed via argv). Exit 0 only when /ready returns HTTP 200

@@ -9,4 +9,8 @@
 | `ci/README.md` | How the proposed workflow is intended to be reviewed/enabled (validation only, no registry or release steps) |
 
 All examples use synthetic values and loopback addresses. Never put real
-credentials or real mail data in example files.
+credentials or real mail data in example files. The examples target the default
+`deployment` profile or standalone image; the opt-in `stateless` profile
+(ephemeral `/var/lib/rspamd`, Redis-backed dynconf/history/Hyperscan cache) is
+selected explicitly with `PODMAN_RSPAMD_PROFILE=stateless` and documented in
+the top-level README, `docs/OPERATIONS.md` and `docs/CONFIGURATION.md`.

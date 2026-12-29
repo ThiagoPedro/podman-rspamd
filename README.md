@@ -11,14 +11,16 @@ Build, install and distribute **Rspamd 4.3.5** with **Redis 8.12.2** and
 Debian — no Docker Engine, no Docker Compose, no Podman Compose, no Alpine and
 no privileged containers.
 
-> **Project status:** repository revision `R04.1` (publication corrections);
-> image release remains `4.3.5-r04` with the same pinned digests and locks in
-> `images/`. Runtime results in this documentation were validated with the
-> isolated test battery (`tests/isolated_e2e.sh`, 179 checks), the
-> deployment-profile battery (`tests/deployment_profile_e2e.sh`) and the
-> standalone smoke test (`tests/standalone_smoke.sh`) on Debian 13 / Podman
-> 5.4.2 / Buildah 1.39.3. No image or package has been published to any
-> registry or release.
+> **Project status:** repository revision `R05.1` (operational safety
+> corrections C1-C4 plus the opt-in `stateless` profile); image release remains
+> `4.3.5-r04` with the same pinned digests and locks in `images/`. Runtime
+> results in this documentation were validated with the isolated test battery
+> (`tests/isolated_e2e.sh`, 179 checks), the deployment-profile battery
+> (`tests/deployment_profile_e2e.sh`), the standalone smoke test
+> (`tests/standalone_smoke.sh`) and the disposable-user stateless E2E
+> (`tests/stateless_e2e.sh`, 185 checks) on Debian 13 / Podman 5.4.2 / Buildah
+> 1.39.3. The default profile remains `deployment`. No image or package has been
+> published to any registry or release.
 
 ## Contents
 
@@ -85,11 +87,15 @@ run the Rspamd anti-spam engine on a single Linux host:
 - **Private network** `podman-rspamd-net` (`10.222.0.0/24`, gateway
   `10.222.0.1`) with internal DNS; Redis and Unbound are reachable only from
   this network.
-- **Persistence:** named volumes `podman-rspamd-rspamd-data` (`/var/lib/rspamd`)
-  and `podman-rspamd-redis-data` (`/data`), both on native Linux storage.
+- **Persistence:** `deployment`/`lab` use named volumes
+  `podman-rspamd-rspamd-data` (`/var/lib/rspamd`) and
+  `podman-rspamd-redis-data` (`/data`). The opt-in **`stateless`** profile
+  replaces the Rspamd volume with an explicit ephemeral tmpfs (64 MiB) and
+  stores Bayes, dynconf, history and the Hyperscan cache in the persistent
+  Redis volume.
 - **Configuration:** read-only bind mounts from `~/podman-rspamd/config`,
-  separated into shared `base/`, default `deployment/` and test-only `lab/`
-  profiles.
+  separated into shared `base/`, default `deployment/`, test-only `lab/` and
+  opt-in `stateless/` profiles.
 
 Detailed diagrams and data flows: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -294,6 +300,91 @@ Stop without losing data: `bash scripts/stop.sh`. Default install profile:
 `deployment` (Bayes upstream defaults, greylisting disabled pending MTA
 policy). The `lab` profile is experimental and used by tests only.
 
+### Stateless profile (opt-in)
+
+`stateless` is an explicit variant of `deployment`; it never becomes the
+default and does not migrate or delete existing volumes automatically. It
+keeps the deployment Bayes thresholds (`min_learns=200`, `min_tokens=11`,
+`new_schema=true`), disables greylisting, and adds Redis-backed state:
+
+- `dynconf.conf`: `enabled=true; backend="redis"; key="rspamd_dynconf"` (scores,
+  actions and symbols overrides survive container recreation);
+- `history_redis.conf`: compressed list `podman_rspamd_history_zst`
+  (TTL 432000 s, 200 rows; populated by messages scanned through the
+  proxy/Milter path);
+- `worker-hs_helper.inc`: Hyperscan cache backend `redis`, namespace
+  `podman_rspamd_zhs:<platform_id>:<hash>`, TTL 30 days (compiled caches are
+  loaded from Redis on restart);
+- Rspamd `/var/lib/rspamd` is an ephemeral tmpfs
+  (`PodmanArgs=--mount type=tmpfs,destination=/var/lib/rspamd,tmpfs-size=67108864,tmpfs-mode=0750,chown=true`)
+  owned by `11333:11333`; local RRD/statistics and map/compiled caches are
+  rebuilt after recreation (they are not persistent). Bayes, dynconf, history
+  and Hyperscan caches remain in the persistent Redis volume.
+
+```bash
+# Explicit selection; existing deployment/lab installations are untouched
+PODMAN_RSPAMD_PROFILE=stateless bash scripts/install.sh
+bash scripts/start.sh
+
+# Update/reinstall preserves the profile recorded in ~/podman-rspamd/INSTALL_PROFILE
+bash scripts/install.sh
+```
+
+No image, digest, lock or `Containerfile` change is required: all profiles use
+the same pinned images. Reserved `podman-rspamd-rspamd-data` volume, if present
+from an earlier deployment, is preserved and not mounted/deleted by `stateless`.
+
+**Profile marker and changes (R05.1):** `~/podman-rspamd/INSTALL_PROFILE` is
+validated strictly (`deployment`, `lab` or `stateless` only). An
+invalid/unreadable marker, a marker/Quadlet/config mismatch, or an absent marker
+in an R05/R05.1 stateless state is refused before any stop/removal/change with
+non-destructive repair instructions; only the proven legacy R04.1 layout
+without a marker is accepted explicitly as `deployment`. A profile change
+requires the stack stopped AND its containers removed
+(`scripts/stop.sh` then `scripts/uninstall.sh` without `--purge`, keeping
+volumes/state), followed by an explicit
+`PODMAN_RSPAMD_PROFILE=<profile> bash scripts/install.sh`. `install.sh` commits
+the marker atomically after validation and rolls back file/unit changes if the
+install fails (volumes are never touched).
+
+**Backup/restore metadata (R05.1):** `scripts/backup.sh` backs up only the Redis
+volume for `stateless` and records `profile=stateless`; `BACKUP_INFO.txt` is now
+covered by `MANIFEST.sha256` and the profile marker is archived inside
+`state-config-secrets.tar.gz`. `restore.sh` strictly validates the manifest,
+metadata, volume inventory, marker and config consistency before creating any
+state or volume; it accepts the explicit R04.1 legacy format but refuses old
+incomplete R05 backups, corrupted/divergent metadata and extra/missing files.
+SHA-256 detects corruption/inconsistency when the manifest is trusted; it is
+not a signature or authenticity guarantee against deliberate tampering with
+both backup and manifest. `restore.sh` restores the profile's volumes and
+marker; subsequent `scripts/install.sh` reuses the marker, recreates Podman
+secrets from the restored files and replaces config templates/healthchecks with
+the project's files (custom restored `local.d` edits must live in the project
+templates to be retained).
+
+**Readiness, rollback and limits:** `/ready` reflects the controller worker,
+not Redis availability or end-to-end mail-processing health. During a Redis
+outage Rspamd stays healthy with the last known dynamic state and `/ready` can
+still return 200, while writes for dynconf, history, Hyperscan cache refresh and
+learning/Bayes fail until Redis recovers; monitor Redis health/logs separately
+and do not treat `/ready` alone as service availability. Switching explicitly
+back to `PODMAN_RSPAMD_PROFILE=deployment` performs rollback to the baseline
+profile without deleting Redis data, but the deployment profile's local file
+backend does **not** automatically apply the Redis dynconf overrides, history
+or Hyperscan cache: keeping keys in Redis is physical preservation, not
+functional rollback or automatic migration. The 64 MiB tmpfs limits local
+Rspamd state (large maps/compiled data can fill it); RRD/statistics, `.map` and
+other local caches are ephemeral and reset. DKIM is not configured (if added,
+use persistent storage/Podman secrets, never tmpfs). `history_redis` defaults to
+`subject_privacy = false` and 5-day TTL/200 rows: message subjects can be kept
+in Redis, so review privacy/retention and set `subject_privacy = true` if
+required. Redis is a single private instance without automatic memory
+limits/eviction: use a dedicated instance, monitor memory/capacity and avoid
+evicting Bayes/dynconf/history keys. This project revision is lab-validated,
+not a high-availability or production-certified deployment. See
+[docs/OPERATIONS.md](docs/OPERATIONS.md) and
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
 ## Managing with Quadlet and systemd
 
 ```bash
@@ -399,8 +490,9 @@ in process arguments.
 
 | Resource | Type | Mount | Owner / mode | Content |
 | --- | --- | --- | --- | --- |
-| `podman-rspamd-rspamd-data` | named Podman volume | `/var/lib/rspamd` | `11333:11333` `0750` | Rspamd state/history/maps |
-| `podman-rspamd-redis-data` | named Podman volume | `/data` | `999:999` `0755` | Redis AOF/RDB (Bayes tokens, learned IDs, stats) |
+| `podman-rspamd-rspamd-data` | named Podman volume (`deployment`/`lab` only) | `/var/lib/rspamd` | `11333:11333` `0750` | Rspamd local state, RRD, dynconf JSON (file backend) and maps cache |
+| (none in `stateless`) | ephemeral tmpfs | `/var/lib/rspamd` | `11333:11333` `0750` | RRD/statistics, maps cache and socket; lost/rebuilt on recreation |
+| `podman-rspamd-redis-data` | named Podman volume | `/data` | `999:999` `0755` | Redis AOF/RDB (Bayes, dynconf, history and Hyperscan cache in `stateless`) |
 | `~/podman-rspamd/config` | host directory (native Linux FS) | bind mounts read-only | `0755`/`0644` | Rspamd `local.d`, healthcheck scripts |
 | `~/podman-rspamd/secrets` | host directory | via Podman secrets only | `0700`/`0600` | Generated credentials |
 
@@ -430,15 +522,32 @@ bash scripts/install.sh
 bash scripts/start.sh
 ```
 
-The backup directory contains `podman-rspamd-rspamd-data.tar`,
-`podman-rspamd-redis-data.tar`, `state-config-secrets.tar.gz`,
-`MANIFEST.sha256` and `BACKUP_INFO.txt`. `restore.sh` refuses to overwrite
-existing containers, volumes or state; verifies `MANIFEST.sha256`; restores
-file modes (`0755` config dirs, `0644` files, `0755` healthchecks,
-`0700`/`0600` secrets); and fixes only the root of each restored volume inside
-the rootless user namespace (`podman unshare chown 11333:11333 … && chmod 0750`,
-`999:999` and `0755` for Redis) because `podman volume import` does not restore
-the volume root ownership. See [docs/OPERATIONS.md](docs/OPERATIONS.md).
+The backup directory contains `podman-rspamd-redis-data.tar`, plus
+`podman-rspamd-rspamd-data.tar` for `deployment`/`lab` (not for `stateless`),
+`state-config-secrets.tar.gz` (config, secrets and `INSTALL_PROFILE`),
+`BACKUP_INFO.txt` (`backup_format=R05_1`, `profile=`, exact `volumes=` inventory)
+and `MANIFEST.sha256`, which covers every required file including
+`BACKUP_INFO.txt` itself. `restore.sh` validates manifest syntax/checksums and
+exact file coverage, metadata/profile/volume inventory, marker inside the
+archive and config/profile consistency **before** creating any state directory
+or volume; it restores only the profile's volumes and marker; refuses to
+overwrite existing containers, volumes, Quadlets or state; restores file modes
+(`0755` config dirs, `0644` files, `0755` healthchecks, `0700`/`0600` secrets);
+and fixes only the root of each restored volume inside the rootless user
+namespace (`podman unshare chown 11333:11333 … && chmod 0750`, `999:999` and
+`0755` for Redis) because `podman volume import` does not restore the volume
+root ownership. Genuine R04.1 legacy backups (no profile metadata, two legacy
+volume archives, no marker) are accepted explicitly and restored as
+`deployment`; old R05 backups whose `BACKUP_INFO.txt` is not covered by the
+manifest, extra/missing files, or divergent profile/marker/config are refused
+with non-destructive recovery guidance. After restore, `install.sh` preserves
+the restored secrets and marker but re-copies config templates and healthchecks
+from the project for that profile, so custom restored `local.d` edits are not
+retained unless added to the project templates. SHA-256 checks detect
+accidental corruption/inconsistency when the manifest is trusted but are not a
+signature/MAC; keep backups encrypted/private and do not rely on SHA-256 alone
+as proof of authenticity against deliberate tampering. See
+[docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Updating
 
@@ -535,6 +644,14 @@ bash tests/deployment_profile_e2e.sh --unbound-archive /path/unbound_1.26.3-deb1
 
 # Standalone smoke test of the documented command (loopback port 11334)
 bash tests/standalone_smoke.sh
+
+# Real Quadlet + systemd --user stateless/rollback E2E (disposable test user ONLY)
+PODMAN_RSPAMD_ALLOW_HOME_QUADLET_TEST=1 bash tests/stateless_e2e.sh
+
+# Stubbed safety tests (non-root, isolated temp HOME, no network/Podman storage):
+# C1 fail-closed preflight/ownership cleanup + C2/C3 profile/marker/backup/restore
+bash tests/stateless_preflight_tests.sh
+bash tests/profile_backup_tests.sh
 ```
 
 The isolated batteries use their own Podman storage (`--root/--runroot`),
@@ -597,6 +714,25 @@ More detailed runbooks: [docs/OPERATIONS.md](docs/OPERATIONS.md).
   its OCI archive. Image updates require a reviewed relock and full tests.
 - DNS/RBL tests depend on external DNS and public test points; restricted
   networks may need dedicated production DNS/RBL arrangements.
+- **`stateless` limitations (R05.1):** `/var/lib/rspamd` is a 64 MiB
+  ephemeral tmpfs, so RRD/statistics graphs and local `.map`/compiled caches
+  reset on container recreation (rebuilt/recreated on start; not migrated to
+  Redis) and large local maps can exhaust 64 MiB. Redis is a single private
+  instance without automatic `maxmemory`/eviction tuning; if shared/constrained,
+  configure memory/capacity carefully or use a dedicated instance and never
+  evict Bayes/dynconf/history data. `/ready` checks only the controller worker
+  (not Redis): during a Redis outage Rspamd stays healthy with cached dynamic
+  state while dynconf/history/Hyperscan-refresh/learning writes fail until
+  recovery; monitor Redis separately. `history_redis` defaults to
+  `subject_privacy=false`, `expire=432000` (5 days) and `nrows=200`; review
+  subject privacy and TTL before production use. DKIM is not configured. Rollback
+  to `deployment` keeps Redis keys physically but does not apply Redis dynconf
+  overrides/history to the local file backend. No high-availability/production
+  certification is claimed. The controller secret keeps the baseline
+  precomputed-hash Podman secret (`M0`); Lupa/mandatory/pbkdf and `--lua-env`
+  were evaluated and recorded in `docs/SECURITY_MODEL.md` (precomputed hash
+  retained because raw-password secret alternatives weaken at-rest protection;
+  Lupa/M1/M2 are not adopted). Repository publication remains manual.
 
 ## Licensing and credits
 

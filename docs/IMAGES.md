@@ -1,5 +1,13 @@
 # Image decisions, identities and update policy
 
+> R05/R05.1 note: these revisions are deployment/configuration/
+> operational-safety changes only. No image, digest, `Containerfile`, lock,
+> Unbound recipe/config or Redis reference was changed; all profiles
+> (`deployment`, `lab`, `stateless`) continue to use the exact identities below.
+> The original-case image label URLs remain locked in the image and
+> `images/*/image.lock`; editable documentation links use
+> `https://github.com/thiagopedro/podman-rspamd`.
+
 All image identities in this repository were verified from locally built or
 pulled images (`podman image inspect`, `/etc/os-release`, `rspamadm --version`,
 `redis-server --version`, `unbound -V`). The locks under `images/` are the

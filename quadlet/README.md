@@ -10,11 +10,12 @@ generator).
 | File | Resource / generated unit | Key points |
 | --- | --- | --- |
 | `podman-rspamd-net.network` | network `podman-rspamd-net` / `podman-rspamd-net-network.service` | private bridge `10.222.0.0/24`, gateway `10.222.0.1`, project/revision labels, internal DNS |
-| `podman-rspamd-rspamd-data.volume` | volume `podman-rspamd-rspamd-data` / `podman-rspamd-rspamd-data-volume.service` | mounted at `/var/lib/rspamd` (Bayes/history state) |
+| `podman-rspamd-rspamd-data.volume` | volume `podman-rspamd-rspamd-data` / `podman-rspamd-rspamd-data-volume.service` | `deployment`/`lab` only: mounted at `/var/lib/rspamd`; not installed by `stateless` |
 | `podman-rspamd-redis-data.volume` | volume `podman-rspamd-redis-data` / `podman-rspamd-redis-data-volume.service` | mounted at `/data` (AOF + RDB) |
 | `podman-rspamd-unbound.container` | container `podman-rspamd-unbound` / `podman-rspamd-unbound.service` | locked Unbound digest `sha256:62125614…`, `IP=10.222.0.2`, `ReadOnly=true`, `DropCapability=ALL`, `NoNewPrivileges=true`, no published ports, recursive resolver |
 | `podman-rspamd-redis.container` | container `podman-rspamd-redis` / `podman-rspamd-redis.service` | official Redis digest `sha256:2b35f3c1…`, `IP=10.222.0.3`, `NoNewPrivileges=true`, secret `requirepass` config file, `/data` volume, authenticated PING healthcheck, no published ports |
-| `podman-rspamd-rspamd.container` | container `podman-rspamd-rspamd` / `podman-rspamd-rspamd.service` | derived `localhost/podman-rspamd@sha256:7699a5bb…`, `IP=10.222.0.4`, `127.0.0.1:11332-11334`, `NoNewPrivileges=true`, `DropCapability=ALL`, read-only `local.d`, two secrets, liveness `/ping` healthcheck, `Wants=` Redis/Unbound |
+| `podman-rspamd-rspamd.container` | container `podman-rspamd-rspamd` / `podman-rspamd-rspamd.service` | `deployment`/`lab`: derived `localhost/podman-rspamd@sha256:7699a5bb…`, `IP=10.222.0.4`, `127.0.0.1:11332-11334`, `NoNewPrivileges=true`, `DropCapability=ALL`, read-only `local.d`, two secrets, liveness `/ping` healthcheck, `Wants=` Redis/Unbound, named `rspamd-data` volume |
+| `podman-rspamd-rspamd-stateless.container` | installed by `scripts/install.sh` as `podman-rspamd-rspamd.container` when `PODMAN_RSPAMD_PROFILE=stateless` (same service/container name) | same image/ports/secrets/hardening without named volume: `PodmanArgs=--mount type=tmpfs,destination=/var/lib/rspamd,tmpfs-size=67108864,tmpfs-mode=0750,chown=true` (native Podman tmpfs owned by `11333:11333`) |
 
 ## Design decisions
 
@@ -35,7 +36,10 @@ generator).
   `config/healthchecks/rspamd-readiness.py` (used by `scripts/start.sh`).
 - **Named volumes survive `systemctl --user stop`:** the generated
   `ExecStop` removes the container (`podman rm -v -f -i`) but named volumes are
-  not removed.
+  not removed. In `stateless`, `/var/lib/rspamd` is an explicit tmpfs via
+  `--mount type=tmpfs,...,chown=true` (Podman 5.4.2 `--tmpfs` lacks uid/gid and
+  would leave `/var/lib/rspamd` root-owned); the Redis volume remains named and
+  persistent.
 - **Loopback only:** only Rspamd worker ports are published, on `127.0.0.1`;
   Redis and Unbound are private to `podman-rspamd-net`.
 - **No unsafe options:** no `--privileged`, no host networking, no wildcard

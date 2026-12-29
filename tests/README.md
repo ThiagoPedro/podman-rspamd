@@ -16,6 +16,10 @@ redacted by `sanitized_config.py`.
 | `bash tests/isolated_e2e.sh --unbound-archive PATH` | Full isolated end-to-end battery with the test-only `lab` profile (see below) | Dedicated isolated Podman storage/network, loopback ports `28132-28134`, external Unbound OCI archive, network egress for pulls and DNS/RBL |
 | `bash tests/deployment_profile_e2e.sh --unbound-archive PATH [--rspamd-archive PATH]` | Isolated homologation of the default `deployment` profile: `min_learns=200`, greylist as documented, `rspamadm configtest`, redacted config, authentication including upstream `q1` denial, Redis, Unbound/DNSSEC/RBL, HTTP, Milter, GTUBE and readiness | Same isolated resources/ports `28132-28134`; external Unbound archive, optional Rspamd archive (otherwise isolated build), network egress |
 | `bash tests/standalone_smoke.sh [--rspamd-archive PATH]` | Isolated smoke test of the documented standalone command (default rootless network + loopback `127.0.0.1:11334`, no `--network none` with `-p`), `/ping`, capabilities/network inspection and cleanup | Isolated Podman storage/runroot, loopback port `11334`, optional Rspamd archive (otherwise isolated build) |
+| `PODMAN_RSPAMD_ALLOW_HOME_QUADLET_TEST=1 bash tests/stateless_e2e.sh [--rspamd-archive PATH] [--unbound-archive PATH]` | Real Quadlet + `systemd --user` E2E for the opt-in `stateless` profile and rollback to `deployment`: **fail-closed preflight** (user/HOME/systemd/storage coherence; absent containers/volumes/secrets/networks/subnet/Quadlets/units/state/ports; inspection errors abort before image import/install with no destructive cleanup), **ownership-scoped cleanup** (execution token/lock + recorded IDs/labels/hashes), install/idempotence, tmpfs ownership/mode/no `rspamd-data` volume, auth/`q1`, configtest/sanitized config, DNSSEC/RBL 14/14, HTTP/Milter/GTUBE, Bayes thresholds, Redis dynconf/history/Hyperscan keys, warm cache, Rspamd/Redis recreation, Redis outage/recovery, M0 secret rotation, strict R05.1 backup/restore into clean state (incl. custom local.d replaced by install template while secrets/marker preserved), rollback preserving Redis data, uninstall `--purge` cleanliness | **Disposable test user ONLY** (default rootless storage, `HOME/podman-rspamd`, `systemd --user`, loopback ports `11332-11334`, network `10.222.0.0/24`); locked Rspamd/Unbound archives or images and pinned Redis image |
+| `bash tests/stateless_preflight_tests.sh` | **C1 negative/simulated suite (non-root, stub Podman/systemd/ss, temp HOME):** guard absent; pre-existing container, legacy volume, secret, network name/subnet overlap, Quadlet file, state directory, port; inspection failure; proof of no destructive call and fixture hash preservation; simulated partial install failure cleanup removing only owned resources and preserving unrelated files | No real Podman storage/network; temp dirs only |
+| `bash tests/profile_backup_tests.sh` | **C2/C3 simulated suite (non-root, stub Podman/systemd, temp HOME):** invalid/truncated/empty/unreadable marker; absent marker in R05 stateless vs proven R04.1 legacy absence; divergent marker/Quadlet/config; active-stack profile switch refused; install-failure rollback restoring marker/config/Quadlets without touching volumes; legacy R04.1 idempotent update; profile switch after stack removed; R05.1 stateless/deployment/lab backup+restore; legacy R04.1 backup fixture; legacy volume preserved; old R05 incomplete backup, corrupted metadata/marker, checksum, omitted/missing/extra volume, invalid manifest and divergent profile/config refused before state/volume creation | No real Podman storage/network; temp dirs only |
+| `python3 tests/stateless_checks.py MODE` | Helper for stateless tests: auth (401/401/401/200), history rows, dynconf set/reset/dump actions/scores, wait-scan-score; reads password from 0600 file, never prints it | Running `stateless` stack |
 
 ## Isolated end-to-end test (`tests/isolated_e2e.sh`)
 
@@ -130,3 +134,56 @@ Notes:
   only the transient units created for its own containers during cleanup.
 - Cleanup removes only the exact temporary directory (`podman unshare rm -rf`)
   and the test's containers/network; it never runs `prune` or `reset`.
+
+## Stateless / secrets / migration-rollback suites (R05.1)
+
+`tests/stateless_e2e.sh` is the real Quadlet E2E. Because it installs into the
+current user's `${HOME}/podman-rspamd`, Quadlet directory and rootless storage,
+it refuses to run unless `PODMAN_RSPAMD_ALLOW_HOME_QUADLET_TEST=1` is set and
+must be run only as a disposable test user with a dedicated HOME,
+`XDG_RUNTIME_DIR` and `systemd --user` manager (never the operator's real HOME
+and never alongside another stack on `10.222.0.0/24`/`11332-11334`). Before
+importing/pulling images, installing or arming destructive cleanup it runs a
+fail-closed preflight validating user/HOME/runtime/systemd/storage coherence and
+complete absence of project resources (containers, legacy volume, secrets,
+network/subnet `10.222.0.0/24`, Quadlet files, systemd units, state dir and
+loopback ports); any collision or inspection error exits non-zero with zero
+project changes and zero destructive calls. Cleanup after a completed preflight
+uses an execution token/lock and recorded resource IDs/labels/hashes, removing
+only resources proven created by that execution. It covers:
+
+- `stateless` install/update idempotence, profile marker and no
+  `rspamd-data` Quadlet/volume; ephemeral tmpfs `11333:11333 0750`;
+- `dynconf` Redis hash `rspamd_dynconf` (action threshold and symbol score
+  overrides applied via controller endpoints, persisted across Rspamd/Redis
+  recreation, reset restores static values);
+- `history_redis` compressed list `podman_rspamd_history_zst` (TTL 432000 s)
+  populated by Milter/proxy scans and preserved;
+- Hyperscan Redis cache `podman_rspamd_zhs:<platform>:<hash>` (TTL 30 days);
+- Redis outage behavior (readiness stays 200, cached scan continues, writes
+  fail until recovery and retry succeeds);
+- M0 controller secret rotation (`podman secret create --replace` + recreate)
+  with old password rejected and new accepted;
+- R05.1 backup (Redis volume only, `profile=stateless`, manifest covers
+  `BACKUP_INFO.txt`, marker archived), `uninstall --purge`, strict restore,
+  `install.sh` reusing the restored marker and replacing custom restored
+  `local.d` templates while preserving secrets/marker, data verification;
+- rollback to `deployment` keeping the Redis volume/stateless keys and using
+  the legacy local dynconf file backend (preservation physical only; not
+  automatically applied as Redis override), then final `uninstall --purge`.
+
+`tests/stateless_preflight_tests.sh` and `tests/profile_backup_tests.sh` are
+fast non-root stub suites (no real Podman storage/network, temporary HOME)
+covering C1–C3 negative/fixture cases: destructive-command non-invocation during
+refused preflight, fixture preservation, partial-install ownership cleanup,
+marker validation/legacy compatibility, profile-switch refusal with active
+stack, install rollback, strict backup/restore metadata/coverage/corruption and
+legacy R04.1 backup compatibility. Run both scripts or `make test-safety`.
+
+The A2 M0/M1/M2 controller-secret comparison (Lupa `mandatory`/`pbkdf`,
+`type=env` secret and Lua-table `--lua-env` secret, negative/failure cases,
+special characters, rotation and exposure booleans) was executed in isolated
+probes; its results and the `RETAINED` M0 decision are recorded in
+[docs/SECURITY_MODEL.md](../docs/SECURITY_MODEL.md).
+`tests/sanitized_config.py` also reports allow-listed `dynconf`, `history_redis`
+and `hs_helper` fields with secrets redacted.

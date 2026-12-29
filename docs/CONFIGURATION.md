@@ -16,20 +16,34 @@ when the deployment enables online maps. Inbound traffic from outside the host
 is not accepted by the default Quadlets.
 
 The isolated test suite uses loopback ports `28132-28134` instead of
-`11332-11334` and its own isolated Podman storage/network.
+`11332-11334` and its own isolated Podman storage/network. The real Quadlet
+stateless test (`tests/stateless_e2e.sh`) uses the default ports `11332-11334`
+and requires a disposable test user (`PODMAN_RSPAMD_ALLOW_HOME_QUADLET_TEST=1`).
 
 ## Configuration profiles
 
 `scripts/install.sh` selects the profile with `PODMAN_RSPAMD_PROFILE`
-(`deployment` default, or `lab`). It copies `config/rspamd/base/` plus the
-selected profile into `~/podman-rspamd/config/rspamd/local.d/`, replacing any
-previous `*.inc`/`*.conf` files in that directory.
+(`deployment` default, `lab` tests only, or `stateless` opt-in). If the
+variable is omitted and `~/podman-rspamd/INSTALL_PROFILE` exists (update or
+restore), that recorded profile is reused after strict validation
+(`deployment|lab|stateless` only); invalid/unreadable markers or
+marker/Quadlet/config mismatches are refused before changes, while a proven
+legacy R04.1 layout without a marker is accepted explicitly as `deployment`.
+Switching profiles requires the stack stopped and containers removed
+(`stop.sh` then `uninstall.sh` without `--purge`, preserving volumes/state) and
+an explicit `PODMAN_RSPAMD_PROFILE`; `install.sh` validates the resulting state
+and commits the marker atomically (rolling back file/unit changes on failure,
+never touching volumes). It copies `config/rspamd/base/` plus the selected
+profile (`*.conf` and `*.inc`) into `~/podman-rspamd/config/rspamd/local.d/`,
+replacing any previous `*.inc`/`*.conf` files in that directory (including
+restored/custom edits), and records the profile marker.
 
 | Profile | Files | Intended use |
 | --- | --- | --- |
 | `base/` (always) | `options.inc`, `redis.conf`, `worker-controller.inc`, `worker-normal.inc`, `worker-proxy.inc` | Shared baseline for any profile |
-| `deployment/` | `classifier-bayes.conf`, `greylist.conf` | Default installation |
+| `deployment/` | `classifier-bayes.conf`, `greylist.conf` | Default installation; persistent `rspamd-data` volume |
 | `lab/` | `classifier-bayes.conf`, `greylist.conf` | Tests and disposable labs only; never use in production |
+| `stateless/` | `classifier-bayes.conf`, `greylist.conf`, `dynconf.conf`, `history_redis.conf`, `worker-hs_helper.inc` | Opt-in deployment variant with ephemeral tmpfs `/var/lib/rspamd` and Redis-backed dynconf/history/Hyperscan cache; same thresholds as `deployment` |
 
 Key values:
 
@@ -47,8 +61,46 @@ Key values:
 - **Bayes:** `deployment/classifier-bayes.conf` uses `backend = "redis"`,
   `min_learns = 200`, `min_tokens = 11`, `new_schema = true`. The `lab/` file
   lowers `min_learns` to `1` for synthetic tests.
-- **Greylisting:** both profiles ship `enabled = false`; `deployment` documents
+- **Greylisting:** all profiles ship `enabled = false`; `deployment` documents
   how to review and enable it. Greylisting is an MTA-level policy decision.
+- **Stateless dynconf:** `dynconf.conf` sets `enabled = true`,
+  `backend = "redis"`, `key = "rspamd_dynconf"`, `policy = "interval"`,
+  `interval = 10s`, `ttl = 10s`, `jitter = 0.2`; servers/password are inherited
+  from the global `redis` section. Controller `/plugins/dynconf/set|reset|dump`
+  (and legacy `/saveactions`, `/savesymbols`) require the controller password
+  (`enable_password` falls back to `password`; upstream warns if unset) and
+  persist overrides in the Redis hash `rspamd_dynconf` (`v` and `m:<module>`
+  fields). Precedence remains `override.d` > dynamic > `local.d`.
+- **Stateless history:** `history_redis.conf` sets
+  `key_prefix = "podman_rspamd_history{{COMPRESS}}"`, `expire = 432000`
+  (5-day TTL), `nrows = 200`, `compress = true`, `subject_privacy = false`;
+  Redis servers/password inherit from global `redis`. Keys are zstd-compressed
+  Redis lists; validated via Milter/proxy scans (`podman_rspamd_history_zst`).
+  `subject_privacy = false` means message subjects can be retained in Redis;
+  review privacy/retention requirements and set `subject_privacy = true` in
+  your templates if subjects must not be stored. History is populated via the
+  proxy/Milter path and survives Rspamd/Redis recreation; during a Redis outage
+  history writes fail while `/ready` can still return 200 (controller-only).
+- **Stateless Hyperscan cache:** `worker-hs_helper.inc` sets
+  `cache_backend = "redis"` and `redis { prefix="podman_rspamd_zhs";
+  ttl=2592000; refresh_ttl=true; compression=true; }` (no servers duplicated;
+  global Redis auth inherited by upstream fallback). Keys are
+  `podman_rspamd_zhs:<platform_id>:<hash>`; warm start loads via `GETEX`.
+- **Readiness and rollback limits:** `/ready` reflects the controller worker,
+  not Redis availability; monitor Redis health/memory separately. Rollback from
+  `stateless` to `deployment` keeps Redis keys physically but the deployment
+  local file backend does not apply Redis dynconf overrides/history/Hyperscan
+  cache; it is not automatic migration/functional restore. The 64 MiB tmpfs
+  limits local state; DKIM is not configured; no high-availability/production
+  claim is made.
+- **Controller secret decision (R05 A2, retained in R05.1):** baseline `M0` (Podman secret UCL
+  fragment with precomputed `rspamadm pw` hash, `try=false` include) is
+  retained. Lupa `mandatory`/`pbkdf`, `M1` env secret and `M2` Lua table +
+  `--lua-env` were tested and rejected for production because raw-password
+  secrets weaken at-rest protection; see [SECURITY_MODEL.md](SECURITY_MODEL.md).
+  `rspamadm pw` default (and Lupa `pbkdf`) uses Catena `$2$`; PBKDF2-blake2b
+  `$1$` is available with `--type pbkdf2`. Never apply `pbkdf` to the Redis
+  connection password.
 - **Unbound:** `config/unbound/unbound.conf` is locked into the image
   (recursive, DNSSEC validator, access-control only `10.222.0.0/24`). It cannot
   be changed at runtime through the Quadlet; any change requires a reviewed
@@ -75,7 +127,7 @@ password.
 
 | Variable | Default | Used by | Purpose |
 | --- | --- | --- | --- |
-| `PODMAN_RSPAMD_PROFILE` | `deployment` | `install.sh` | Selects `deployment` or `lab` overrides |
+| `PODMAN_RSPAMD_PROFILE` | `deployment` | `install.sh` | Selects `deployment`, `lab` or `stateless`; changing an existing profile requires stack stopped and containers removed |
 | `PODMAN_RSPAMD_DIST_DIR` | `~/podman-rspamd-dist` | `export-image.sh`, `import-image.sh` | External directory for OCI archives (must stay outside the repository) |
 | `PODMAN_RSPAMD_BACKUP_DIR` | `~/podman-rspamd-backups` | `backup.sh` | Default parent for timestamped backups |
 | `FORCE_REBUILD_RSPAMD` | `0` | `ensure-image.sh --image rspamd` | Rebuild even if the locked digest reference exists |

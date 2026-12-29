@@ -71,16 +71,20 @@ revision.
 | Quadlet source | Resource | Effective unit | Image | Network / ports | Volumes / secrets |
 | --- | --- | --- | --- | --- | --- |
 | `podman-rspamd-net.network` | bridge network `podman-rspamd-net` | `podman-rspamd-net-network.service` | — | `10.222.0.0/24`, gw `10.222.0.1`, internal DNS | — |
-| `podman-rspamd-rspamd-data.volume` | named volume `podman-rspamd-rspamd-data` | `podman-rspamd-rspamd-data-volume.service` | — | — | mounted at `/var/lib/rspamd` |
-| `podman-rspamd-redis-data.volume` | named volume `podman-rspamd-redis-data` | `podman-rspamd-redis-data-volume.service` | — | — | mounted at `/data` |
+| `podman-rspamd-rspamd-data.volume` | named volume `podman-rspamd-rspamd-data` | `podman-rspamd-rspamd-data-volume.service` | - | - | only `deployment`/`lab`; mounted at `/var/lib/rspamd` |
+| `podman-rspamd-rspamd-stateless.container` (installed as `podman-rspamd-rspamd.container` for `stateless`) | container `podman-rspamd-rspamd` | `podman-rspamd-rspamd.service` | `localhost/podman-rspamd@sha256:7699a5bb.` | `10.222.0.4`; `127.0.0.1:11332-11334` -> 11332-11334 | ephemeral tmpfs `/var/lib/rspamd` (`tmpfs-size=67108864`, `tmpfs-mode=0750`, `chown=true`); `local.d` ro; same secrets/healthcheck |
+| `podman-rspamd-redis-data.volume` | named volume `podman-rspamd-redis-data` | `podman-rspamd-redis-data-volume.service` | - | - | mounted at `/data` (all profiles) |
 | `podman-rspamd-unbound.container` | container `podman-rspamd-unbound` | `podman-rspamd-unbound.service` | `localhost/rspamd-lab-unbound@sha256:62125614…` | `10.222.0.2`, 5335 tcp/udp internal only | read-only rootfs; healthcheck script ro |
 | `podman-rspamd-redis.container` | container `podman-rspamd-redis` | `podman-rspamd-redis.service` | `docker.io/library/redis@sha256:2b35f3c1…` | `10.222.0.3`, 6379 internal only | `/data`; secret `podman-rspamd-redis-server-auth`; healthcheck script ro |
 | `podman-rspamd-rspamd.container` | container `podman-rspamd-rspamd` | `podman-rspamd-rspamd.service` | `localhost/podman-rspamd@sha256:7699a5bb…` | `10.222.0.4`; `127.0.0.1:11332-11334` → 11332-11334 | `/var/lib/rspamd`; `local.d` ro; liveness script ro; secrets `podman-rspamd-controller-auth`, `podman-rspamd-redis-client-auth` |
 
 Runtime state outside the repository:
 
-- `~/podman-rspamd/config/rspamd/local.d/` — copied from `config/rspamd/base/`
-  plus the selected profile (`deployment` by default, `lab` for tests);
+- `~/podman-rspamd/config/rspamd/local.d/` - copied from `config/rspamd/base/`
+  plus the selected profile (`deployment` by default, `lab` for tests,
+  `stateless` opt-in); `INSTALL_PROFILE` records the selected profile and is
+  reused by `install.sh` on updates/restores unless `PODMAN_RSPAMD_PROFILE` is
+  set explicitly;
 - `~/podman-rspamd/config/healthchecks/` — host-side healthcheck scripts;
 - `~/podman-rspamd/secrets/` — `0700` directory with `0600` generated
   `redis-password` and `controller-password`;
@@ -114,8 +118,52 @@ Runtime state outside the repository:
 | Rspamd | `config/healthchecks/rspamd-liveness.sh`: `GET /ping` on `127.0.0.1:11334`, requires `200 OK` and `pong` | `config/healthchecks/rspamd-readiness.py`: `/ping` plus authenticated `GET /ready` using the controller password file (HTTP 200 `{"success":true}`) |
 
 `HealthOnFailure=kill` and `Restart=on-failure` make liveness failures
-self-healing. Readiness does not kill the container; it is used by `start.sh`
-and by operators to decide whether the service should receive traffic.
+self-healing. Readiness does not kill the container; it is used by `start.sh`.
+Rspamd `/ready` indicates controller readiness only: it does **not** verify
+Redis availability (or Unbound/DNS and end-to-end processing). During a Redis
+outage `/ready` can remain HTTP 200 while dynconf/history/learning/Hyperscan
+cache writes fail; monitor Redis health, memory and Rspamd Redis error logs
+separately.
+
+### 4.3 Stateless profile (R05.1, opt-in)
+
+`stateless` is an explicit variant of `deployment`; it does not replace the
+default profile and never migrates or removes legacy volumes automatically.
+It keeps the same pinned images, digests, secrets (`M0` precomputed controller
+hash) and hardening. `/var/lib/rspamd` is an ephemeral tmpfs mounted with
+native `PodmanArgs=--mount type=tmpfs,destination=/var/lib/rspamd,tmpfs-size=67108864,tmpfs-mode=0750,chown=true`
+(owner `11333:11333`); no `podman-rspamd-rspamd-data` volume unit is installed.
+
+| State | `deployment`/`lab` backend | `stateless` backend | Evidence / limitation |
+| --- | --- | --- | --- |
+| Bayes tokens/learned IDs (`BAYES_*_keys`, `RS*`, `learned_ids`) | Redis (`podman-rspamd-redis-data`) | Redis | survives Rspamd/Redis recreation with volume and backup/restore |
+| Dynamic scores/actions/symbols | local JSON `rspamd_dynconf.json` (file backend, `/var/lib/rspamd`) | Redis hash `rspamd_dynconf` (`backend="redis"`, field `m:<module>`) | survives recreation; `override.d` > dynamic > `local.d` upstream precedence unchanged |
+| Scan history | local/in-memory roll history (`rspamd.history` when flushed) | `history_redis` list `podman_rspamd_history_zst` (zstd, TTL 432000 s, 200 rows) | populated by proxy/Milter scans; survives recreation |
+| Hyperscan compiled cache | files `/var/lib/rspamd/*.hs.zst` | Redis `podman_rspamd_zhs:<platform_id>:<hash>` (`cache_backend="redis"`, TTL 30 days, GETEX refresh) | loaded warm from Redis (`GETEX` observed, no `SETEX` on recreate); rebuilt on cold/miss |
+| Maps cache (`.map`) and RRD/statistics (`rspamd.rrd`) | `/var/lib/rspamd` volume | ephemeral tmpfs (rebuilt/recreated at start) | lost on container recreation; not migrated to Redis; graphs reset |
+| `symbols.cache`, `stats.ucl`, control socket, scope lock | `/var/lib/rspamd` volume | ephemeral tmpfs / recreated | non-critical runtime (stats/controller cache); not persistent |
+| DKIM keys | not configured in this project | not configured | if added later, must be placed on persistent storage/secret, not tmpfs |
+| Config, secrets, healthchecks | host `~/podman-rspamd` read-only/secret mounts | same | persistent host state, backed up with secrets |
+
+Redis remains a single persistent `podman-rspamd-redis-data` volume with
+AOF/RDB (no automatic `maxmemory`/eviction policy override; keep Bayes/dynconf
+from eviction if tuning; a single Redis is a SPOF and memory/capacity must be
+sized/monitored, ideally dedicated). During a Redis outage `/ready` stays HTTP
+200 because it only probes the controller; Rspamd stays healthy with its last
+dynamic state, scans continue with cached values, and Redis writes/cache
+refresh (dynconf, history, Hyperscan, learning/Bayes) fail until Redis
+reconnects (documented limitation, not masked). The 64 MiB tmpfs can be
+exhausted by large maps/local state; RRD/maps are not migrated to Redis. DKIM
+is not configured (if added, use persistent storage, never tmpfs).
+`history_redis` defaults to `subject_privacy=false` with 5-day TTL/200 rows,
+so subjects can be stored in Redis; review privacy/TTL before production.
+Rollback to `deployment` keeps Redis keys physically but the deployment local
+file backend does not apply Redis dynconf overrides/history/Hyperscan cache:
+this is not functional restoration or automatic migration. No high-availability
+or production certification is claimed.
+The same internal DNS, read-only config, `secure_ip=192.0.2.1`,
+`allow_file_and_shm_inputs=false`, drop-all capabilities and loopback-only
+ports apply.
 
 ## 5. Data flows and interactions
 
@@ -141,9 +189,11 @@ distribution flows. Editable source: `docs/assets/architecture-dataflows.svg`
    `requirepass` from `podman-rspamd-redis-server-auth` and runs with
    `protected-mode yes`, bound only to the private network. Bayes tokens,
    learned IDs, history and greylist state live in Redis.
-4. **Persistence.** Rspamd writes `/var/lib/rspamd` to the named volume
-   `podman-rspamd-rspamd-data` (root directory `11333:11333 0750`). Redis writes
-   AOF/RDB to `podman-rspamd-redis-data` (`999:999 0755`).
+4. **Persistence.** In `deployment`/`lab`, Rspamd writes `/var/lib/rspamd` to
+   the named volume `podman-rspamd-rspamd-data` (`11333:11333 0750`). In
+   `stateless`, `/var/lib/rspamd` is an explicit tmpfs and Bayes, dynconf,
+   history and Hyperscan caches live in Redis. Redis writes AOF/RDB to
+   `podman-rspamd-redis-data` (`999:999 0755`) in every profile.
 5. **Secrets.** `scripts/install.sh` generates random credentials locally and
    creates Podman secrets (`0444` mount at `/run/secrets/<name>`). Configuration
    includes use `try=false`, so missing secrets fail closed.
@@ -157,6 +207,22 @@ distribution flows. Editable source: `docs/assets/architecture-dataflows.svg`
 
 ### 5.1 Trust boundaries and diagram notes
 
+- **R05.1 stateless additions verified (real systemd/user Quadlet flow in a
+  disposable user):** stateless tmpfs ownership/mode, no `rspamd-data` volume,
+  Redis dynconf/history/Hyperscan keys, warm `GETEX` cache load, Rspamd/Redis
+  recreation persistence, Redis outage/recovery, backup/restore in separate
+  storage and real restore, rollback to `deployment` preserving Redis data,
+  controller secret rotation (`M0`), and M0/M1/M2 controller-auth comparison.
+- **R05.1 security/metadata corrections:** C1 preflight fail-closed before
+  image import/install/destructive cleanup plus ownership-ID/marker/lock
+  cleanup (negative stub suite); C2 strict profile marker validation,
+  legacy-R04.1 differentiation, consistency checks before stop/remove/change,
+  stopped/removed-stack profile switch, atomic marker commit and install
+  rollback; C3 backup metadata/marker covered by manifest, strict restore
+  validation before state/volume creation, explicit R04.1 legacy compatibility
+  and refusal of incomplete R05 backups; C4 documentation of controller-only
+  `/ready`, Redis outage impact, rollback non-migration, tmpfs/DKIM/privacy/TTL/
+  Redis capacity limits and no HA claim.
 - **Verified elements (R04/R04.1 isolated batteries and real Quadlet flow):**
   Quadlet generator output and real systemd user startup, container
   network/IP/ports, non-root UIDs, dropped capabilities, read-only Unbound

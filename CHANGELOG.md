@@ -5,6 +5,110 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Image versions use `<rspamd-version>-r<revision>` tags; the OCI identity of
 every image is pinned by digest in `images/*/image.lock`.
 
+## [R05.1] - 2026-12-29
+
+Focused safety corrections C1–C4 on top of R05. R05
+implementations (profiles/stateless architecture, images, digests, locks,
+`Containerfile`, Unbound/Redis references, default `deployment`/`lab` behavior,
+M0 secret decision, backup/restore/rollback flow) are preserved. No image,
+digest, lock or default deployment profile change was made.
+
+### Fixed
+
+- **C1 (stateless E2E preflight/cleanup):** `tests/stateless_e2e.sh` now runs a
+  fail-closed preflight (user/HOME/runtime/systemd/storage coherence and absence
+  of containers, legacy volume, secrets, network/subnet `10.222.0.0/24`,
+  Quadlets, units, state dir and ports) before importing/pulling images,
+  installing or arming destructive cleanup. Any collision or inspection error
+  aborts non-zero with no project change and no stop/uninstall/purge; cleanup
+  only removes resources proven created by the execution (execution token/lock
+  plus recorded IDs/labels/hashes).
+- **C2 (profile marker/consistency):** strict `INSTALL_PROFILE` validation
+  (`deployment|lab|stateless`); invalid/truncated/empty/unreadable marker or
+  marker/Quadlet/config/mount divergence is refused before any stop/removal or
+  change with non-destructive repair guidance. Proven legacy R04.1 state without
+  a marker is accepted explicitly as `deployment`; absent marker in R05/R05.1
+  stateless state is refused. Profile switch requires a stopped stack with
+  containers removed (`stop.sh` + `uninstall.sh` without `--purge`), `install.sh`
+  commits the marker atomically after validation and rolls back file/unit
+  changes on failure without touching volumes; `uninstall.sh` resolves/validates
+  volumes before removal; `backup.sh`/`restore.sh`/`uninstall.sh` validate
+  consistency and use no error-hiding process substitution.
+- **C3 (backup/restore metadata):** `backup.sh` archives `INSTALL_PROFILE`,
+  covers `BACKUP_INFO.txt` in `MANIFEST.sha256`, records `backup_format=R05_1`
+  and exact volume inventory; `restore.sh` (with `scripts/backup_manifest.py`)
+  validates manifest syntax/checksums/exact coverage, metadata/profile/volume
+  inventory, archive marker/config and volume archives before creating any
+  state or volume. Genuine R04.1 legacy backups remain explicitly accepted;
+  old incomplete R05 backups, corrupted/divergent metadata, omitted/missing/
+  extra volumes and invalid manifests are refused. SHA-256 is documented as
+  corruption/consistency detection, not signature/authenticity proof; restore
+  preserves secrets/marker but `install.sh` re-copies config templates and
+  healthchecks (custom restored `local.d` edits require project templates).
+- **C4 (documentation/limits):** clarified that `/ready` reflects controller
+  readiness only (not Redis) with impact on learning/Bayes, Dynconf, history and
+  Hyperscan refresh; rollback keeps Redis keys physically but the `deployment`
+  local file backend does not apply Redis dynconf overrides/history/cache;
+  documented RRD/local cache ephemerality, DKIM not configured, 64 MiB tmpfs
+  limit, history TTL/retention and `subject_privacy=false` privacy implications,
+  Redis capacity/single-instance SPOF and memory guidance, no HA/production
+  claim, and Lupa/M1/M2 not adopted. Reports/README EN/PT-BR/docs/tests updated.
+
+### Added
+
+- `scripts/backup_manifest.py` strict backup validator.
+- `tests/stateless_preflight_tests.sh` and `tests/profile_backup_tests.sh`
+  (stubbed, non-root, isolated temp HOME) with `Makefile` target `test-safety`.
+
+### Validated
+
+- Static checks (44 checks), Quadlet generation (114 checks), documentation
+  links, standalone (33 checks), deployment-profile (82 checks), isolated
+  lab (179 checks), real Quadlet stateless E2E (185 checks), C1 preflight
+  negative suite (64 checks), C2/C3 profile/backup suites (163 checks) and
+  real deployment/lab/stateless backup/restore validation.
+
+## [R05] - 2026-12-28 (superseded by R05.1)
+
+Native Rspamd configuration/stateless architecture based on R04.1.
+Images, digests, locks, `Containerfile`, Unbound recipe/config, Redis image and
+the R04.1 baseline were unchanged; the default profile remained `deployment`.
+R05 was superseded by R05.1 before public release.
+
+### Added
+
+- Opt-in `stateless` profile (`config/rspamd/stateless/`,
+  `quadlet/podman-rspamd-rspamd-stateless.container`): same deployment Bayes
+  thresholds/greylist policy, Redis-backed dynconf
+  (`rspamd_dynconf`), `history_redis` (`podman_rspamd_history_zst`, zstd,
+  TTL 432000 s, 200 rows), Hyperscan Redis cache
+  (`podman_rspamd_zhs:<platform>:<hash>`, TTL 30 days), and ephemeral
+  `/var/lib/rspamd` tmpfs (64 MiB, `11333:11333 0750` via native
+  `--mount type=tmpfs,...,chown=true`). No `rspamd-data` volume unit installed;
+  legacy volume preserved and unmounted.
+- Profile marker `~/podman-rspamd/INSTALL_PROFILE`; `install.sh` reuses it on
+  update/restore unless `PODMAN_RSPAMD_PROFILE` is explicit. Profile-aware
+  Quadlet selection, backup/restore (`profile=` in `BACKUP_INFO.txt`, Redis-only
+  volume for stateless) and uninstall (stateless purge leaves legacy volume).
+- `tests/stateless_e2e.sh` (real Quadlet/systemd user, guarded disposable-user
+  E2E incl. dynconf/history/Hyperscan persistence, Redis outage/readiness
+  limitation, secret rotation, backup/restore, rollback to `deployment`),
+  `tests/stateless_checks.py`, extended `tests/sanitized_config.py`, stateless
+  Quadlet checks in `tests/check_quadlets.sh` (71 -> 114 checks),
+  `Makefile` target `test-stateless` and docs updates EN/PT-BR,
+  ARCHITECTURE/OPERATIONS/CONFIGURATION/SECURITY_MODEL/SOURCES/config/quadlet/
+  tests.
+- R05 evaluation record for Lupa/`mandatory`/`pbkdf`, Podman secret `type=env`
+  (M1) and Lua-table `--lua-env` (M2); **M0 precomputed-hash secret retained**
+  (raw-password secret alternatives weaken at-rest protection; `--lua-env`
+  requires Exec/CLI overrides and exposes Lua code execution).
+
+### Validated
+
+- Static checks, Quadlet generation, documentation links, existing isolated
+  `lab`/`deployment`/standalone suites, and real Quadlet stateless E2E in a
+  disposable user. R05 was superseded by R05.1 before public release.
+
 ## [R04.1] - 2026-12-28
 
 Publication-readiness corrections (repository revision R04.1). Image versions,

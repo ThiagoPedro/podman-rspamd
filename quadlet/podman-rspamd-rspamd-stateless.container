@@ -1,0 +1,62 @@
+# podman-rspamd 4.3.5 (derived metadata-only OCI image pinned by digest; see
+# images/rspamd/image.lock). Official Rspamd image is the pinned base.
+# STATELESS PROFILE: /var/lib/rspamd is an explicit ephemeral tmpfs (64 MiB,
+# owned by the container user via chown=true, mode 0750); no named volume is
+# mounted. Persistent state lives in Redis (Bayes, dynconf, history, Hyperscan
+# cache) and in the private network/auth configuration. The legacy
+# podman-rspamd-rspamd-data volume is neither mounted nor deleted.
+# Workers: proxy/Milter 11332, normal scanner 11333, controller 11334.
+# Only loopback ports are published; Redis and Unbound ports are not published.
+[Unit]
+Description=podman-rspamd Rspamd 4.3.5 stateless profile (normal/proxy/controller workers, ephemeral /var/lib/rspamd)
+Documentation=https://docs.rspamd.com/
+Documentation=https://github.com/thiagopedro/podman-rspamd/blob/main/README.md
+# Wants (not Requires): a Redis/Unbound outage must not tear down Rspamd.
+Wants=podman-rspamd-redis.service podman-rspamd-unbound.service
+After=podman-rspamd-redis.service podman-rspamd-unbound.service
+
+[Container]
+ContainerName=podman-rspamd-rspamd
+Image=localhost/podman-rspamd@sha256:7699a5bbf801e08688bce75d5de26a7017d1c8309ad0d81b68ef1f4ecd7fe186
+Pull=never
+Network=podman-rspamd-net.network
+IP=10.222.0.4
+NetworkAlias=podman-rspamd-rspamd
+PublishPort=127.0.0.1:11332:11332
+PublishPort=127.0.0.1:11333:11333
+PublishPort=127.0.0.1:11334:11334
+# Ephemeral state: native Podman tmpfs with ownership/mode set at mount time.
+# Podman 5.4.2 --tmpfs does not accept uid/gid; --mount type=tmpfs supports
+# chown=true, which maps the tmpfs root to the container user (11333:11333).
+PodmanArgs=--mount type=tmpfs,destination=/var/lib/rspamd,tmpfs-size=67108864,tmpfs-mode=0750,chown=true
+Volume=%h/podman-rspamd/config/rspamd/local.d:/etc/rspamd/local.d:ro
+# LIVENESS only: unauthenticated GET /ping inside the container (Podman health).
+# READINESS (authenticated GET /ready) is probed host-side by
+# config/healthchecks/rspamd-readiness.py (see scripts/start.sh and tests).
+Volume=%h/podman-rspamd/config/healthchecks/rspamd-liveness.sh:/etc/podman-rspamd/rspamd-liveness.sh:ro
+# Secrets are mounted read-only at /run/secrets/<name> (0444):
+# - podman-rspamd-controller-auth: UCL fragment "password = <hash>;"
+# - podman-rspamd-redis-client-auth: UCL fragment "password = <random>;"
+Secret=podman-rspamd-controller-auth
+Secret=podman-rspamd-redis-client-auth
+NoNewPrivileges=true
+DropCapability=ALL
+HealthCmd=/bin/bash /etc/podman-rspamd/rspamd-liveness.sh
+HealthInterval=15s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=20s
+HealthOnFailure=kill
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+
+[Quadlet]
+# Images are pre-pulled/verified (Pull=never); keep units decoupled from the
+# user wait-network unit.
+DefaultDependencies=false

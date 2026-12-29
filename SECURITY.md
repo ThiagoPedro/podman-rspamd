@@ -77,6 +77,20 @@ Please include:
   SSPLv1). Confirm that your intended use complies with the applicable license.
 - **Backups.** `scripts/backup.sh` archives contain secrets and mailbox/Bayes
   state. Encrypt backups at rest and transfer them only over approved channels.
+  R05.1 covers `BACKUP_INFO.txt` and the profile marker with `MANIFEST.sha256`
+  and validates strictly before restore, but SHA-256 detects corruption/
+  inconsistency when the manifest is trusted; it is not a signature/MAC or
+  authenticity guarantee against deliberate tampering with both backup and
+  manifest.
+- **Readiness and stateless limits.** `/ready` reflects controller readiness
+  only, not Redis availability or end-to-end readiness; during a Redis outage
+  Rspamd can stay ready with cached state while Dynconf/history/Hyperscan
+  refresh/Bayes writes fail. Monitor Redis separately. The stateless 64 MiB
+  tmpfs, ephemeral RRD/local caches, history `subject_privacy=false`/TTL,
+  unconfigured DKIM, single Redis instance/memory capacity and rollback
+  limitations are documented in `docs/OPERATIONS.md`; no high-availability or
+  production certification is claimed. Profile markers/backup metadata are
+  validated strictly and unsafe/inconsistent states are refused.
 - **Test fixtures.** All messages and data in `tests/` are synthetic
   (`.invalid` domains, documentation IP ranges). Never add real mail, real
   credentials or production captures to this repository.

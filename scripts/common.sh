@@ -411,3 +411,308 @@ UNIT_SERVICES=(
   "podman-rspamd-rspamd-data-volume.service"
   "podman-rspamd-redis-data-volume.service"
 )
+
+# Profiles: deployment (default), lab (tests only), stateless (opt-in variant
+# of deployment with ephemeral /var/lib/rspamd and Redis-backed dynamic state).
+# R05/R05.1 installs record the selected profile in INSTALL_PROFILE (0600,
+# strict value). R04.1 legacy installs have no marker; that shape is accepted
+# only when it is unambiguously the legacy layout (config/secrets + legacy
+# Quadlets, no stateless markers). An invalid/unreadable/ambiguous marker is
+# always a hard error before any destructive or state-changing operation.
+PROFILE_MARKER_NAME="INSTALL_PROFILE"
+SOLO_PROFILE_NAMES="deployment lab stateless"
+
+valid_profile_name() {
+  case "${1:-}" in
+    deployment|lab|stateless) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+profile_repair_hint() {
+  cat >&2 <<'EOF'
+Repair guidance (non-destructive; volumes are never deleted here):
+  1. Stop the stack: bash scripts/stop.sh
+  2. Inspect the state without changing it:
+       ls -la ~/podman-rspamd
+       cat ~/podman-rspamd/INSTALL_PROFILE
+       ls -la ~/.config/containers/systemd/podman-rspamd-*
+       ls -la ~/podman-rspamd/config/rspamd/local.d
+  3. If the marker is unreadable, fix its permissions (chmod 0600) and retry.
+  4. If the marker is missing/corrupted, determine the installed profile from
+     the Quadlet mount (/var/lib/rspamd tmpfs => stateless; named volume
+     podman-rspamd-rspamd-data => deployment/lab) and the local.d files
+     (dynconf.conf/history_redis.conf/worker-hs_helper.inc => stateless).
+     Then rewrite ONLY ~/podman-rspamd/INSTALL_PROFILE with the matching
+     profile name, or restore the state from a verified backup.
+  5. If Quadlet, config and marker disagree, run scripts/install.sh with an
+     explicit PODMAN_RSPAMD_PROFILE after verifying the stack is stopped and
+     the data volumes needed by that profile are intact. Do not remove data
+     volumes to "fix" a metadata problem.
+EOF
+}
+
+profile_marker_path() {
+  printf '%s\n' "${PODMAN_RSPAMD_HOME}/${PROFILE_MARKER_NAME}"
+}
+
+# Print the strictly validated marker value. Returns 3 when the marker is
+# absent; dies (non-zero) for symlink, unreadable, empty or invalid content.
+read_profile_marker() {
+  local marker raw p
+  marker="$(profile_marker_path)"
+  if [[ -L "$marker" ]]; then
+    printf 'ERROR: Profile marker %s is a symlink; refusing ambiguous install state.\n' "$marker" >&2
+    profile_repair_hint
+    exit 1
+  fi
+  if [[ ! -e "$marker" ]]; then
+    return 3
+  fi
+  if [[ ! -f "$marker" ]]; then
+    printf 'ERROR: Profile marker %s is not a regular file; refusing ambiguous install state.\n' "$marker" >&2
+    profile_repair_hint
+    exit 1
+  fi
+  if [[ ! -r "$marker" ]]; then
+    printf 'ERROR: Profile marker %s is not readable; refusing to guess the profile.\n' "$marker" >&2
+    profile_repair_hint
+    exit 1
+  fi
+  if ! raw="$(cat -- "$marker"; printf x)"; then
+    printf 'ERROR: Profile marker %s could not be read; refusing to guess the profile.\n' "$marker" >&2
+    profile_repair_hint
+    exit 1
+  fi
+  raw="${raw%x}"
+  case "$raw" in
+    deployment|lab|stateless|deployment$'\n'|lab$'\n'|stateless$'\n') ;;
+    *)
+      printf 'ERROR: Invalid profile marker %s (expected exactly deployment, lab or stateless).\n' "$marker" >&2
+      profile_repair_hint
+      exit 1
+      ;;
+  esac
+  p="${raw%$'\n'}"
+  valid_profile_name "$p" || {
+    printf 'ERROR: Invalid profile marker value in %s.\n' "$marker" >&2
+    profile_repair_hint
+    exit 1
+  }
+  printf '%s\n' "$p"
+}
+
+profile_uses_rspamd_volume() {
+  local profile="${1:-}"
+  if [[ -z "$profile" ]]; then
+    profile="$(resolve_installed_profile)" || exit $?
+  fi
+  valid_profile_name "$profile" || { printf 'ERROR: invalid profile: %s\n' "$profile" >&2; exit 1; }
+  [[ "$profile" != "stateless" ]]
+}
+
+profile_volumes() {
+  local profile="${1:-}"
+  if [[ -z "$profile" ]]; then
+    profile="$(resolve_installed_profile)" || exit $?
+  fi
+  valid_profile_name "$profile" || { printf 'ERROR: invalid profile: %s\n' "$profile" >&2; exit 1; }
+  if profile_uses_rspamd_volume "$profile"; then
+    printf '%s\n' "podman-rspamd-rspamd-data" "podman-rspamd-redis-data"
+  else
+    printf '%s\n' "podman-rspamd-redis-data"
+  fi
+}
+
+# Populate the named array with the volumes belonging to a validated profile
+# (no process substitution, so errors are not hidden).
+profile_volumes_into() {
+  local profile="$1" array_name="$2"
+  local -n _pv_out="$array_name"
+  local line
+  local -a _vals=()
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && _vals+=("$line")
+  done <<<"$(profile_volumes "$profile")"
+  ((${#_vals[@]} > 0)) || { printf 'ERROR: could not resolve volumes for profile %s\n' "$profile" >&2; exit 1; }
+  _pv_out=("${_vals[@]}")
+}
+
+quadlet_rspamd_variant() {
+  local qf="${PODMAN_RSPAMD_QUADLET_DIR}/podman-rspamd-rspamd.container"
+  if [[ -L "$qf" || -e "$qf" ]]; then
+    [[ -f "$qf" && -r "$qf" ]] || { printf 'unreadable\n'; return 0; }
+    if grep -Fq 'type=tmpfs,destination=/var/lib/rspamd' "$qf"; then
+      printf 'stateless\n'
+    elif grep -Fq -- '-v podman-rspamd-rspamd-data:/var/lib/rspamd' "$qf" \
+      || grep -Fq -- 'Volume=podman-rspamd-rspamd-data.volume:/var/lib/rspamd' "$qf" \
+      || grep -Fq -- 'Volume=podman-rspamd-rspamd-data:/var/lib/rspamd' "$qf"; then
+      printf 'legacy\n'
+    else
+      printf 'unknown\n'
+    fi
+  else
+    printf 'absent\n'
+  fi
+}
+
+profile_problem_die() {
+  printf 'ERROR: %s\n' "$1" >&2
+  profile_repair_hint
+  exit 1
+}
+
+# Verify that the state directory config, Quadlet files and (when present)
+# the Rspamd container mounts agree with the declared profile.
+profile_validate_state_consistency() {
+  local profile="$1" variant qdir="${PODMAN_RSPAMD_QUADLET_DIR}" qf f
+  local -a stateless_files=("dynconf.conf" "history_redis.conf" "worker-hs_helper.inc")
+  valid_profile_name "$profile" || profile_problem_die "Invalid profile '${profile}'."
+
+  if [[ -d "$PODMAN_RSPAMD_HOME" ]]; then
+    [[ -d "${PODMAN_RSPAMD_HOME}/config/rspamd/local.d" ]] \
+      || profile_problem_die "Profile '${profile}' is declared but ${PODMAN_RSPAMD_HOME}/config/rspamd/local.d is missing."
+    [[ -d "${PODMAN_RSPAMD_HOME}/secrets" ]] \
+      || profile_problem_die "Profile '${profile}' is declared but ${PODMAN_RSPAMD_HOME}/secrets is missing."
+    if [[ "$profile" == "stateless" ]]; then
+      for f in "${stateless_files[@]}"; do
+        [[ -f "${PODMAN_RSPAMD_HOME}/config/rspamd/local.d/${f}" && -r "${PODMAN_RSPAMD_HOME}/config/rspamd/local.d/${f}" ]] \
+          || profile_problem_die "Profile marker says stateless but local.d/${f} is missing or unreadable."
+      done
+    else
+      for f in "${stateless_files[@]}"; do
+        [[ ! -e "${PODMAN_RSPAMD_HOME}/config/rspamd/local.d/${f}" ]] \
+          || profile_problem_die "Profile marker says ${profile} but local.d/${f} (stateless-only) is present."
+      done
+    fi
+  fi
+
+  variant="$(quadlet_rspamd_variant)"
+  case "$variant" in
+    stateless)
+      [[ "$profile" == "stateless" ]] \
+        || profile_problem_die "Quadlet ${qdir}/podman-rspamd-rspamd.container is the stateless tmpfs variant but the profile is '${profile}'."
+      [[ ! -e "${qdir}/podman-rspamd-rspamd-data.volume" ]] \
+        || profile_problem_die "Stateless profile has a stray podman-rspamd-rspamd-data.volume Quadlet."
+      ;;
+    legacy)
+      [[ "$profile" != "stateless" ]] \
+        || profile_problem_die "Profile marker says stateless but the installed Rspamd Quadlet mounts podman-rspamd-rspamd-data."
+      [[ -e "${qdir}/podman-rspamd-rspamd-data.volume" ]] \
+        || profile_problem_die "Legacy Rspamd Quadlet is installed without podman-rspamd-rspamd-data.volume Quadlet."
+      ;;
+    absent)
+      if [[ "$profile" == "stateless" && -e "${qdir}/podman-rspamd-rspamd-data.volume" ]]; then
+        profile_problem_die "Stateless profile has a stray podman-rspamd-rspamd-data.volume Quadlet."
+      fi
+      if [[ "$profile" != "stateless" ]] && find "$qdir" -maxdepth 1 -name 'podman-rspamd-*' -print -quit 2>/dev/null | grep -q .; then
+        profile_problem_die "Rspamd Quadlet is missing while other project Quadlet files exist in ${qdir}."
+      fi
+      ;;
+    *)
+      profile_problem_die "Installed Rspamd Quadlet in ${qdir} has an unrecognized mount layout."
+      ;;
+  esac
+
+  # If the Rspamd container exists, its /var/lib/rspamd mount must match too.
+  # Podman reports tmpfs mounts (--mount type=tmpfs) in HostConfig.Tmpfs, not
+  # in .Mounts; named volumes appear in .Mounts with Type=volume.
+  if command -v "${PODMAN_CMD[0]}" >/dev/null 2>&1; then
+    if "${PODMAN_CMD[@]}" container exists podman-rspamd-rspamd >/dev/null 2>&1; then
+      local mounts tmpfs
+      if ! mounts="$("${PODMAN_CMD[@]}" inspect podman-rspamd-rspamd --format '{{range .Mounts}}{{.Type}}={{.Destination}} {{end}}' 2>/dev/null)"; then
+        profile_problem_die "Could not inspect existing Rspamd container mounts to validate profile '${profile}'."
+      fi
+      if ! tmpfs="$("${PODMAN_CMD[@]}" inspect podman-rspamd-rspamd --format '{{json .HostConfig.Tmpfs}}' 2>/dev/null)"; then
+        profile_problem_die "Could not inspect existing Rspamd container tmpfs configuration to validate profile '${profile}'."
+      fi
+      if [[ "$profile" == "stateless" ]]; then
+        [[ "$tmpfs" == *'"/var/lib/rspamd"'* && "$mounts" != *"volume=/var/lib/rspamd"* ]] \
+          || profile_problem_die "Profile marker says stateless but existing Rspamd container does not have a tmpfs (or has a volume) at /var/lib/rspamd."
+      else
+        [[ "$mounts" == *"volume=/var/lib/rspamd"* && "$tmpfs" != *'"/var/lib/rspamd"'* ]] \
+          || profile_problem_die "Profile '${profile}' expects a named volume (and no tmpfs) at /var/lib/rspamd but the existing container mount differs."
+      fi
+    fi
+  fi
+}
+
+# Resolve the installed profile strictly. Prints the profile on success.
+# - returns 0 with validated profile (marker or proven legacy R04.1 deployment)
+# - returns 4 when there is no marker AND no state directory (possibly fresh)
+# - dies non-zero on invalid/unreadable marker, ambiguous absence, or
+#   inconsistent state/Quadlets.
+# Sets RESOLVED_PROFILE_SOURCE to marker|legacy-r04.1|absent.
+resolve_installed_profile() {
+  local marker p variant qdir="${PODMAN_RSPAMD_QUADLET_DIR}" found_quadlet=0
+  marker="$(profile_marker_path)"
+  RESOLVED_PROFILE_SOURCE=""
+  if [[ -L "$marker" || -e "$marker" ]]; then
+    p="$(read_profile_marker)" || exit $?
+    profile_validate_state_consistency "$p"
+    RESOLVED_PROFILE_SOURCE="marker"
+    printf '%s\n' "$p"
+    return 0
+  fi
+
+  if [[ -d "$PODMAN_RSPAMD_HOME" ]]; then
+    # Marker absent with state present: accept ONLY the proven legacy R04.1
+    # layout (no stateless-only files, legacy/absent Quadlets, no tmpfs mount).
+    [[ -d "${PODMAN_RSPAMD_HOME}/config/rspamd/local.d" && -d "${PODMAN_RSPAMD_HOME}/secrets" ]] \
+      || profile_problem_die "Profile marker ${marker} is absent and the state directory is incomplete; refusing to guess the installation revision."
+    local f
+    for f in dynconf.conf history_redis.conf worker-hs_helper.inc; do
+      [[ ! -e "${PODMAN_RSPAMD_HOME}/config/rspamd/local.d/${f}" ]] \
+        || profile_problem_die "Profile marker ${marker} is absent but stateless configuration local.d/${f} exists; this is not a provable R04.1 legacy install."
+    done
+    variant="$(quadlet_rspamd_variant)"
+    case "$variant" in
+      legacy) ;;
+      absent)
+        # Accept a restored R04.1 state without installed Quadlets only when
+        # no project Quadlet exists at all; otherwise the state is ambiguous.
+        if find "$qdir" -maxdepth 1 -name 'podman-rspamd-*' -print -quit 2>/dev/null | grep -q .; then
+          profile_problem_die "Profile marker ${marker} is absent and the Rspamd Quadlet is missing while other Quadlet files exist."
+        fi
+        ;;
+      stateless)
+        profile_problem_die "Profile marker ${marker} is absent but the installed Rspamd Quadlet is the stateless tmpfs variant."
+        ;;
+      *)
+        profile_problem_die "Profile marker ${marker} is absent and the Rspamd Quadlet layout is unrecognized."
+        ;;
+    esac
+    if [[ -d "$qdir" ]]; then
+      while IFS= read -r f; do
+        [[ -n "$f" ]] || continue
+        found_quadlet=1
+        if grep -Fq 'type=tmpfs,destination=/var/lib/rspamd' "$f" 2>/dev/null; then
+          profile_problem_die "Profile marker ${marker} is absent but a stateless tmpfs Quadlet is installed (${f})."
+        fi
+      done < <(find "$qdir" -maxdepth 1 -type f -name 'podman-rspamd-*' -print 2>/dev/null)
+      if (( ! found_quadlet )) && [[ "$variant" != "absent" ]]; then
+        profile_problem_die "Profile marker ${marker} is absent and Quadlet state is inconsistent."
+      fi
+    fi
+    if command -v "${PODMAN_CMD[0]}" >/dev/null 2>&1; then
+      if "${PODMAN_CMD[@]}" container exists podman-rspamd-rspamd >/dev/null 2>&1; then
+        local mounts tmpfs
+        if ! mounts="$("${PODMAN_CMD[@]}" inspect podman-rspamd-rspamd --format '{{range .Mounts}}{{.Type}}={{.Destination}} {{end}}' 2>/dev/null)"; then
+          profile_problem_die "Profile marker ${marker} is absent and the existing Rspamd container mounts could not be inspected."
+        fi
+        if ! tmpfs="$("${PODMAN_CMD[@]}" inspect podman-rspamd-rspamd --format '{{json .HostConfig.Tmpfs}}' 2>/dev/null)"; then
+          profile_problem_die "Profile marker ${marker} is absent and the existing Rspamd container tmpfs configuration could not be inspected."
+        fi
+        if [[ "$mounts" == *"tmpfs=/var/lib/rspamd"* || "$tmpfs" == *'"/var/lib/rspamd"'* ]]; then
+          profile_problem_die "Profile marker ${marker} is absent but the existing Rspamd container uses tmpfs at /var/lib/rspamd (R05/R05.1 stateless install missing its marker)."
+        fi
+      fi
+    fi
+    RESOLVED_PROFILE_SOURCE="legacy-r04.1"
+    printf 'deployment\n'
+    return 0
+  fi
+
+  RESOLVED_PROFILE_SOURCE="absent"
+  return 4
+}

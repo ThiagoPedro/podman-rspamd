@@ -39,15 +39,23 @@ done
 mkdir -p "${TMPDIR:-${HOME}/.cache}" 2>/dev/null || true
 WORK="$(mktemp -d "${TMPDIR:-${HOME}/.cache}/podman-rspamd-quadlet.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
-mkdir -p "${WORK}/quadlets" "${WORK}/out"
-cp "${PROJECT_DIR}"/quadlet/podman-rspamd-*.container \
-   "${PROJECT_DIR}"/quadlet/podman-rspamd-*.network \
-   "${PROJECT_DIR}"/quadlet/podman-rspamd-*.volume "${WORK}/quadlets/"
+mkdir -p "${WORK}/quadlets" "${WORK}/out" "${WORK}/stateless-quadlets" "${WORK}/stateless-out"
+# Legacy/deployment+lab profile Quadlet set (rspamd-data volume + persistent container).
 for f in "${QUADLET_FILES[@]}"; do
-  [[ -f "${WORK}/quadlets/${f}" ]] && ok "Quadlet source present: ${f}" || bad "Quadlet source missing: ${f}"
+  [[ -f "${PROJECT_DIR}/quadlet/${f}" ]] && cp "${PROJECT_DIR}/quadlet/${f}" "${WORK}/quadlets/${f}"
+  [[ -f "${PROJECT_DIR}/quadlet/${f}" ]] && ok "Quadlet source present: ${f}" || bad "Quadlet source missing: ${f}"
 done
+[[ -f "${PROJECT_DIR}/quadlet/podman-rspamd-rspamd-stateless.container" ]] \
+  && ok "Quadlet source present: podman-rspamd-rspamd-stateless.container" \
+  || bad "Quadlet source missing: podman-rspamd-rspamd-stateless.container"
+# Stateless profile set: installed as the canonical rspamd.container name, no rspamd-data volume.
+for f in podman-rspamd-net.network podman-rspamd-redis-data.volume podman-rspamd-unbound.container podman-rspamd-redis.container; do
+  cp "${PROJECT_DIR}/quadlet/${f}" "${WORK}/stateless-quadlets/${f}"
+done
+cp "${PROJECT_DIR}/quadlet/podman-rspamd-rspamd-stateless.container" \
+   "${WORK}/stateless-quadlets/podman-rspamd-rspamd.container"
 
-# 1) Generate units with the real Podman Quadlet generator into a temp dir.
+# 1) Generate units with the real Podman Quadlet generator into temp dirs.
 if [[ "$GENERATOR" == */podman-user-generator ]]; then
   QUADLET_UNIT_DIRS="${WORK}/quadlets" "$GENERATOR" "${WORK}/out" "${WORK}/out" "${WORK}/out" >"${WORK}/gen.out" 2>"${WORK}/gen.err"
 else
@@ -55,8 +63,16 @@ else
   exit 2
 fi
 gen_rc=$?
-if [[ "$gen_rc" -eq 0 ]]; then ok "Podman Quadlet generator exited 0 (all source files parsed)"; else bad "Quadlet generator failed (rc=${gen_rc})"; sed 's/^/  gen-err: /' "${WORK}/gen.err"; fi
+if [[ "$gen_rc" -eq 0 ]]; then ok "Podman Quadlet generator exited 0 (all legacy source files parsed)"; else bad "Quadlet generator failed (rc=${gen_rc})"; sed 's/^/  gen-err: /' "${WORK}/gen.err"; fi
 [[ -s "${WORK}/gen.err" ]] && { bad "Quadlet generator reported diagnostics"; sed 's/^/  gen-err: /' "${WORK}/gen.err"; } || ok "Quadlet generator produced no diagnostics"
+if [[ "$GENERATOR" == */podman-user-generator ]]; then
+  QUADLET_UNIT_DIRS="${WORK}/stateless-quadlets" "$GENERATOR" "${WORK}/stateless-out" "${WORK}/stateless-out" "${WORK}/stateless-out" >"${WORK}/gen-stateless.out" 2>"${WORK}/gen-stateless.err"
+  sgen_rc=$?
+else
+  sgen_rc=1
+fi
+if [[ "$sgen_rc" -eq 0 ]]; then ok "Podman Quadlet generator exited 0 (all stateless source files parsed)"; else bad "Quadlet generator failed for stateless profile (rc=${sgen_rc})"; sed 's/^/  gen-err: /' "${WORK}/gen-stateless.err"; fi
+[[ -s "${WORK}/gen-stateless.err" ]] && { bad "Quadlet generator reported stateless diagnostics"; sed 's/^/  gen-err: /' "${WORK}/gen-stateless.err"; } || ok "Quadlet generator produced no stateless diagnostics"
 
 expected_services=(
   "podman-rspamd-net-network.service"
@@ -144,6 +160,63 @@ while IFS= read -r ref; do
   if [[ "$ref" == *@sha256:* ]]; then ok "Generated image reference is digest-pinned: ${ref%% *}"; else bad "Unpinned image reference generated: ${ref}"; fi
 done < <(grep -hoE '(localhost|docker\.io)/[a-z0-9._/-]+(@sha256:[0-9a-f]{64}|:[A-Za-z0-9._-]+)' <<<"$all_exec" | sort -u)
 
+# 3) Stateless profile Quadlet assertions (ephemeral tmpfs, no rspamd-data volume).
+s_expected_services=(
+  "podman-rspamd-net-network.service"
+  "podman-rspamd-redis-data-volume.service"
+  "podman-rspamd-unbound.service"
+  "podman-rspamd-redis.service"
+  "podman-rspamd-rspamd.service"
+)
+for svc in "${s_expected_services[@]}"; do
+  [[ -s "${WORK}/stateless-out/${svc}" ]] && ok "Stateless generated unit: ${svc}" || bad "Missing stateless generated unit: ${svc}"
+done
+if [[ -e "${WORK}/stateless-out/podman-rspamd-rspamd-data-volume.service" ]]; then
+  bad "Stateless profile must not generate a rspamd-data volume unit"
+else
+  ok "Stateless profile generates no rspamd-data volume unit"
+fi
+for svc in podman-rspamd-rspamd.service podman-rspamd-redis.service podman-rspamd-unbound.service; do
+  if [[ -L "${WORK}/stateless-out/default.target.wants/${svc}" ]]; then ok "Stateless default.target.wants symlink: ${svc}"; else bad "Missing stateless default.target.wants symlink: ${svc}"; fi
+done
+srspamd_exec="$(grep -m1 '^ExecStart=' "${WORK}/stateless-out/podman-rspamd-rspamd.service")"
+sredis_exec="$(grep -m1 '^ExecStart=' "${WORK}/stateless-out/podman-rspamd-redis.service")"
+sunbound_exec="$(grep -m1 '^ExecStart=' "${WORK}/stateless-out/podman-rspamd-unbound.service")"
+snet_exec="$(grep -m1 '^ExecStart=' "${WORK}/stateless-out/podman-rspamd-net-network.service")"
+sredis_vol_exec="$(grep -m1 '^ExecStart=' "${WORK}/stateless-out/podman-rspamd-redis-data-volume.service")"
+sall_exec="${srspamd_exec}"$'\n'"${sredis_exec}"$'\n'"${sunbound_exec}"$'\n'"${snet_exec}"$'\n'"${sredis_vol_exec}"
+
+expect_contains "Stateless Rspamd unit uses native /usr/bin/podman run" "ExecStart=/usr/bin/podman run --name podman-rspamd-rspamd" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit uses the digest-pinned derived image" "localhost/podman-rspamd@${RSPAMD_DIGEST}" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit sets --pull never" "--pull never" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit attaches to private network" "--network podman-rspamd-net" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit static IP 10.222.0.4" "--ip 10.222.0.4" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit publishes only loopback Milter" "--publish 127.0.0.1:11332:11332" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit publishes only loopback normal" "--publish 127.0.0.1:11333:11333" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit publishes only loopback controller" "--publish 127.0.0.1:11334:11334" "$srspamd_exec"
+expect_not_contains "Stateless Rspamd unit has no wildcard publish" "0.0.0.0" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit mounts ephemeral tmpfs at /var/lib/rspamd with chown=true" "--mount type=tmpfs,destination=/var/lib/rspamd,tmpfs-size=67108864,tmpfs-mode=0750,chown=true" "$srspamd_exec"
+expect_not_contains "Stateless Rspamd unit does not mount rspamd-data named volume" "podman-rspamd-rspamd-data" "$srspamd_exec"
+expect_not_contains "Stateless Rspamd unit uses no -v volume at /var/lib/rspamd" "-v podman-rspamd-rspamd-data:/var/lib/rspamd" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit mounts local.d read-only" "%h/podman-rspamd/config/rspamd/local.d:/etc/rspamd/local.d:ro" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit mounts liveness script read-only" "%h/podman-rspamd/config/healthchecks/rspamd-liveness.sh:/etc/podman-rspamd/rspamd-liveness.sh:ro" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit mounts controller auth secret" "--secret podman-rspamd-controller-auth" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit mounts Redis client auth secret" "--secret podman-rspamd-redis-client-auth" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit drops all capabilities" "--cap-drop all" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit sets no-new-privileges" "--security-opt=no-new-privileges" "$srspamd_exec"
+expect_contains "Stateless Rspamd unit healthcheck runs liveness script" '--health-cmd "/bin/bash /etc/podman-rspamd/rspamd-liveness.sh"' "$srspamd_exec"
+expect_contains "Stateless Rspamd unit healthcheck failure kills container" "--health-on-failure kill" "$srspamd_exec"
+expect_contains "Stateless Redis unit keeps persistent named volume /data" "-v podman-rspamd-redis-data:/data" "$sredis_exec"
+expect_contains "Stateless Redis unit mounts server auth secret" "--secret podman-rspamd-redis-server-auth" "$sredis_exec"
+expect_not_contains "Stateless Redis unit publishes no port" "--publish" "$sredis_exec"
+expect_not_contains "No Docker runtime in stateless ExecStart" "docker " "$sall_exec"
+expect_not_contains "No --privileged in stateless ExecStart" "--privileged" "$sall_exec"
+expect_not_contains "No host networking in stateless ExecStart" "--network host" "$sall_exec"
+expect_not_contains "No cap-add in stateless ExecStart" "--cap-add" "$sall_exec"
+expect_not_contains "No AutoUpdate label in stateless ExecStart" "io.containers.autoupdate" "$sall_exec"
+expect_not_contains "No floating latest tag in stateless ExecStart" ":latest" "$sall_exec"
+expect_not_contains "No wait-network-online dependency in stateless units" "podman-user-wait-network-online" "$(cat "${WORK}/stateless-out"/podman-rspamd-*.service)"
+
 # 3) Validate generated units with systemd-analyze when available.
 if command -v systemd-analyze >/dev/null 2>&1; then
   verify_out="$(SYSTEMD_UNIT_PATH="${WORK}/out:" systemd-analyze verify --man=no "${WORK}/out"/podman-rspamd-*.service 2>&1)"; verify_rc=$?
@@ -152,6 +225,13 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   else
     bad "systemd-analyze verify reported problems (rc=${verify_rc})"
     printf '%s\n' "$verify_out" | sed 's/^/  verify: /'
+  fi
+  sverify_out="$(SYSTEMD_UNIT_PATH="${WORK}/stateless-out:" systemd-analyze verify --man=no "${WORK}/stateless-out"/podman-rspamd-*.service 2>&1)"; sverify_rc=$?
+  if [[ "$sverify_rc" -eq 0 && -z "$sverify_out" ]]; then
+    ok "systemd-analyze verify accepts the generated stateless units"
+  else
+    bad "systemd-analyze verify reported stateless problems (rc=${sverify_rc})"
+    printf '%s\n' "$sverify_out" | sed 's/^/  verify: /'
   fi
 else
   bad "systemd-analyze not available for unit verification"
