@@ -26,24 +26,23 @@ published loopback ports, named volumes and external DNS egress. Editable source
 `docs/assets/architecture-overview.svg` (SVG).*
 
 ```
-                 Linux host — rootless user, systemd --user
-                 
-  MTA (Milter client) ──► 127.0.0.1:11332 ─┐
-  HTTP client / admin ──► 127.0.0.1:11333 ─┼─► podman-rspamd-rspamd (10.222.0.4)
-                         127.0.0.1:11334 ─┘      │  uid 11333 (_rspamd), cap-drop ALL
-                                                  │
-        ┌─────────────────────────── podman-rspamd-net (10.222.0.0/24) ─────────────┐
-        │                                                                           │
-        │  podman-rspamd-redis (10.222.0.3:6379) ◄── Redis protocol ── Rspamd       │
-        │    official Redis 8.12.2, secret requirepass, volume /data               │
-        │                                                                           │
-        │  podman-rspamd-unbound (10.222.0.2:5335 tcp/udp) ◄── DNS ── Rspamd        │
-        │    Unbound 1.26.3, read-only rootfs, cap-drop ALL, recursive + DNSSEC     │
-        └───────────────────────────────────────────────────────────────────────────┘
-                                                                  │
-                                                                  ▼
-                                         Internet DNS root/TLD/authoritative servers
-                                         and RBL/URIBL/SURBL/DNSWL/Spamhaus lookups
+                 Linux host - rootless user, systemd --user
+
+  MTA (Milter client) -> 127.0.0.1:11332
+  HTTP client / admin -> 127.0.0.1:11333/11334
+                                |
+                                v
+                    podman-rspamd-rspamd (dual-homed, uid 11333, cap-drop ALL)
+                      |                                  |
+                      | original network                 | internal network
+                      v                                  v
+  podman-rspamd-net (10.222.0.0/24, gw 10.222.0.1)   podman-rspamd-redis-net
+    Unbound 10.222.0.2:5335 (tcp/udp)                  (Internal=true, 10.222.1.0/24, gw 10.222.1.1)
+    Rspamd  10.222.0.4                                   Rspamd 10.222.1.3
+    default route/NAT + internal DNS                     Redis  10.222.1.2:6379 (no external default route)
+                      |
+                      v
+        Internet DNS root/TLD/authoritative servers and RBL/URIBL/SURBL/DNSWL lookups
 ```
 
 *Detailed data flows are shown in [assets/architecture-dataflows.svg](assets/architecture-dataflows.svg)
@@ -70,13 +69,14 @@ revision.
 
 | Quadlet source | Resource | Effective unit | Image | Network / ports | Volumes / secrets |
 | --- | --- | --- | --- | --- | --- |
-| `podman-rspamd-net.network` | bridge network `podman-rspamd-net` | `podman-rspamd-net-network.service` | — | `10.222.0.0/24`, gw `10.222.0.1`, internal DNS | — |
+| `podman-rspamd-net.network` | bridge network `podman-rspamd-net` | `podman-rspamd-net-network.service` | - | `10.222.0.0/24`, gw `10.222.0.1`, internal DNS; Unbound + Rspamd only (Rspamd keeps egress default route here) | - |
+| `podman-rspamd-redis-net.network` | internal bridge network `podman-rspamd-redis-net` | `podman-rspamd-redis-net-network.service` | - | `Internal=true`, `10.222.1.0/24`, gw `10.222.1.1`, project/revision labels, internal DNS; Rspamd + Redis only (no external default route/NAT) | - |
 | `podman-rspamd-rspamd-data.volume` | named volume `podman-rspamd-rspamd-data` | `podman-rspamd-rspamd-data-volume.service` | - | - | only `deployment`/`lab`; mounted at `/var/lib/rspamd` |
-| `podman-rspamd-rspamd-stateless.container` (installed as `podman-rspamd-rspamd.container` for `stateless`) | container `podman-rspamd-rspamd` | `podman-rspamd-rspamd.service` | `localhost/podman-rspamd@sha256:7699a5bb.` | `10.222.0.4`; `127.0.0.1:11332-11334` -> 11332-11334 | ephemeral tmpfs `/var/lib/rspamd` (`tmpfs-size=67108864`, `tmpfs-mode=0750`, `chown=true`); `local.d` ro; same secrets/healthcheck |
+| `podman-rspamd-rspamd-stateless.container` (installed as `podman-rspamd-rspamd.container` for `stateless`) | container `podman-rspamd-rspamd` | `podman-rspamd-rspamd.service` | `localhost/podman-rspamd@sha256:7699a5bb.` | dual-homed: `podman-rspamd-net` `10.222.0.4` then internal `podman-rspamd-redis-net` `10.222.1.3`; `127.0.0.1:11332-11334` -> 11332-11334 | ephemeral tmpfs `/var/lib/rspamd` (`tmpfs-size=67108864`, `tmpfs-mode=0750`, `chown=true`); `local.d` ro; same secrets/healthcheck |
 | `podman-rspamd-redis-data.volume` | named volume `podman-rspamd-redis-data` | `podman-rspamd-redis-data-volume.service` | - | - | mounted at `/data` (all profiles) |
 | `podman-rspamd-unbound.container` | container `podman-rspamd-unbound` | `podman-rspamd-unbound.service` | `localhost/rspamd-lab-unbound@sha256:62125614…` | `10.222.0.2`, 5335 tcp/udp internal only | read-only rootfs; healthcheck script ro |
-| `podman-rspamd-redis.container` | container `podman-rspamd-redis` | `podman-rspamd-redis.service` | `docker.io/library/redis@sha256:2b35f3c1…` | `10.222.0.3`, 6379 internal only | `/data`; secret `podman-rspamd-redis-server-auth`; healthcheck script ro |
-| `podman-rspamd-rspamd.container` | container `podman-rspamd-rspamd` | `podman-rspamd-rspamd.service` | `localhost/podman-rspamd@sha256:7699a5bb…` | `10.222.0.4`; `127.0.0.1:11332-11334` → 11332-11334 | `/var/lib/rspamd`; `local.d` ro; liveness script ro; secrets `podman-rspamd-controller-auth`, `podman-rspamd-redis-client-auth` |
+| `podman-rspamd-redis.container` | container `podman-rspamd-redis` | `podman-rspamd-redis.service` | `docker.io/library/redis@sha256:2b35f3c1…` | ONLY `podman-rspamd-redis-net` (`Internal=true`), `10.222.1.2`, 6379 internal only | `/data`; secret `podman-rspamd-redis-server-auth`; healthcheck script ro |
+| `podman-rspamd-rspamd.container` | container `podman-rspamd-rspamd` | `podman-rspamd-rspamd.service` | `localhost/podman-rspamd@sha256:7699a5bb…` | dual-homed: `podman-rspamd-net` `10.222.0.4` then internal `podman-rspamd-redis-net` `10.222.1.3`; `127.0.0.1:11332-11334` → 11332-11334 | `/var/lib/rspamd`; `local.d` ro; liveness script ro; secrets `podman-rspamd-controller-auth`, `podman-rspamd-redis-client-auth` |
 
 Runtime state outside the repository:
 
@@ -89,7 +89,10 @@ Runtime state outside the repository:
 - `~/podman-rspamd/secrets/` — `0700` directory with `0600` generated
   `redis-password` and `controller-password`;
 - `~/.config/containers/systemd/podman-rspamd-*` — installed Quadlet files;
-- Podman named volumes, Podman secrets and network in the rootless user storage.
+- Podman named volumes, Podman secrets and the two networks (`podman-rspamd-net`
+  and `podman-rspamd-redis-net`) in the rootless user storage; network
+  parameters are versioned in Quadlets and validated by fail-closed preflight
+  (existing network identity/config and subnet/host-route collisions).
 
 ### 4.1 Dependencies and startup
 
@@ -97,8 +100,13 @@ Runtime state outside the repository:
   podman-rspamd-unbound.service` and `After=` both (weak dependency): a
   dependency outage does not tear down Rspamd; reconnection is an operator
   concern and is tested in the isolated battery by recreation.
-- Quadlet automatically adds `Requires=`/`After=` for the network and the
-  referenced named volumes.
+- Quadlet automatically adds `Requires=`/`After=` for the network(s) and the
+  referenced named volumes: Rspamd requires both network services, Redis
+  requires only `podman-rspamd-redis-net-network.service`, and Unbound requires
+  only `podman-rspamd-net-network.service`. R06 uses per-network
+  `Network=...network:ip=...` because Podman 5.4.2 rejects global `IP=` with
+  more than one network; listing the original network first preserves Rspamd's
+  default route via `10.222.0.1`.
 - All units use `[Quadlet] DefaultDependencies=false`, so they do not depend on
   the user `podman-user-wait-network-online.service`; images are already
   present (`Pull=never`). This keeps startup independent of WSL-specific
@@ -180,15 +188,22 @@ distribution flows. Editable source: `docs/assets/architecture-dataflows.svg`
    `127.0.0.1:11334` serves the web UI/API; `/ping` is unauthenticated,
    `/ready` and `/stat` require the controller password header.
 2. **Scoring and DNS.** Rspamd sends every DNS query used for scoring (RBL,
-   SPF, DKIM, DMARC, URL, ASN, maps) to `10.222.0.2:5335`. Unbound resolves
-   recursively from the root servers using Debian root hints and validates
-   DNSSEC locally; it refuses queries outside `10.222.0.0/24`. Outbound DNS
-   (UDP/TCP 53) uses the host's normal Podman NAT.
+   SPF, DKIM, DMARC, URL, ASN, maps) to `10.222.0.2:5335` over the original
+   network `podman-rspamd-net` (`10.222.0.0/24`). Unbound resolves recursively
+   from the root servers using Debian root hints and validates DNSSEC locally;
+   it refuses queries outside `10.222.0.0/24`. Outbound DNS (UDP/TCP 53) uses
+   the host's normal Podman NAT via Rspamd's default route on the original
+   network.
 3. **Redis state.** Rspamd uses `podman-rspamd-redis:6379` with the password
-   from the `podman-rspamd-redis-client-auth` secret. Redis requires
-   `requirepass` from `podman-rspamd-redis-server-auth` and runs with
-   `protected-mode yes`, bound only to the private network. Bayes tokens,
-   learned IDs, history and greylist state live in Redis.
+   from the `podman-rspamd-redis-client-auth` secret. R06 resolves this alias
+   over the internal network `podman-rspamd-redis-net` (`Internal=true`,
+   `10.222.1.0/24`) to Redis `10.222.1.2`. Redis requires `requirepass` from
+   `podman-rspamd-redis-server-auth`, runs with `protected-mode yes`, is bound
+   only to that internal network, and has no external default route/NAT. Bayes
+   tokens, learned IDs, history and greylist state live in Redis. `Internal=true`
+   blocks direct external routing from Redis but is not absolute isolation
+   (privileged host, Podman socket/user, authorized internal workloads or
+   Rspamd as a proxy remain outside that guarantee).
 4. **Persistence.** In `deployment`/`lab`, Rspamd writes `/var/lib/rspamd` to
    the named volume `podman-rspamd-rspamd-data` (`11333:11333 0750`). In
    `stateless`, `/var/lib/rspamd` is an explicit tmpfs and Bayes, dynconf,
@@ -229,9 +244,18 @@ distribution flows. Editable source: `docs/assets/architecture-dataflows.svg`
   rootfs, secrets mounts, Redis authentication, Unbound DNSSEC/RBL resolution,
   Milter/HTTP/GTUBE behaviour, deployment-profile Bayes thresholds, standalone
   smoke command, persistence and backup/restore, OCI archive roundtrip.
+- **R06 network isolation:** Redis is reachable only on the internal
+  network `podman-rspamd-redis-net` (`Internal=true`, `10.222.1.0/24`, Redis
+  `10.222.1.2`); Rspamd is dual-homed (`10.222.0.4` original + `10.222.1.3`
+  internal); Unbound stays only on the original `podman-rspamd-net`
+  (`10.222.0.2`). No images/locks/auth/backup format changed. The lab preflight
+  checks both project subnets against existing Podman networks and host IPv4
+  routes; production must verify VPN/routes independently. Details:
+  [NETWORK_ISOLATION.md](NETWORK_ISOLATION.md).
 - **Boundary definitions:** host kernel/rootless user namespace; Podman
-  bridge network `10.222.0.0/24`; loopback published ports; external DNS and
-  RBL services reachable only through NAT egress.
+  bridge networks `10.222.0.0/24` (external/NAT/DNS) and internal
+  `10.222.1.0/24` (Rspamd-Redis only); loopback published ports; external DNS
+  and RBL services reachable only through NAT egress from the original network.
 - **Diagram category coverage:** Flows (request/DNS/Redis/persistence/
   distribution), Entities (images, volumes, secrets, config), Organization
   (host → systemd user → Quadlet units → containers), Services (Milter, HTTP

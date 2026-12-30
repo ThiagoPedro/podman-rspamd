@@ -19,7 +19,7 @@ source "${SCRIPT_DIR}/common.sh"
 
 [[ "$(id -u)" -ne 0 ]] || die "Do not run as root; this stack is rootless."
 require_rootless_podman
-require_cmd systemctl python3 ss sha256sum install find getent
+require_cmd systemctl python3 ss ip sha256sum install find getent
 
 [[ "$PODMAN_RSPAMD_HOME" == "${HOME}/podman-rspamd" ]] \
   || die "install.sh requires the default state directory \${HOME}/podman-rspamd (Quadlets mount %h/podman-rspamd)."
@@ -115,6 +115,16 @@ log "systemd user manager state: ${user_state:-unknown}"
 if [[ "$user_state" != "running" ]]; then
   log "WARNING: systemd user manager is '${user_state}'. Inspect 'systemctl --user --failed' (the Quadlets use DefaultDependencies=false)."
 fi
+
+# R06 fail-closed network preflight BEFORE any image/state/Quadlet/secret
+# mutation: pre-existing project networks must match their exact identity and
+# config (Quadlet will not update an existing network), and no other Podman
+# network or host IPv4 route may overlap either project subnet.
+if ! network_preflight_out="$(validate_project_networks_preflight)"; then
+  printf '%s\n' "$network_preflight_out" >&2
+  die "Network preflight refused; no image, state, secret, Quadlet or network was modified."
+fi
+log "$network_preflight_out"
 
 # 1) Ensure pinned images exist and verify them against their locks.
 ensure_pinned_image "$REDIS_IMAGE"
@@ -282,6 +292,7 @@ fi
 # 4) Install Quadlets and reload the systemd user generator.
 common_quadlets=(
   "podman-rspamd-net.network"
+  "$REDIS_NETWORK_QUADLET"
   "podman-rspamd-redis-data.volume"
   "podman-rspamd-unbound.container"
   "podman-rspamd-redis.container"

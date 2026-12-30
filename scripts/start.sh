@@ -7,8 +7,18 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
 source "${SCRIPT_DIR}/common.sh"
 
 require_rootless_podman
+require_cmd python3 ip
 systemctl --user cat podman-rspamd-rspamd.service >/dev/null 2>&1 \
   || die "Quadlets are not installed; run scripts/install.sh first."
+
+# Fail closed if an existing project network diverges from the expected
+# identity/config or if another Podman network/host route overlaps project
+# subnets. Quadlet network units use --ignore and do not update existing nets.
+if ! network_preflight_out="$(validate_project_networks_preflight)"; then
+  printf '%s\n' "$network_preflight_out" >&2
+  die "Network preflight refused; services were not started."
+fi
+log "$network_preflight_out"
 
 log "Starting Unbound and Redis dependencies"
 systemctl --user start podman-rspamd-unbound.service podman-rspamd-redis.service

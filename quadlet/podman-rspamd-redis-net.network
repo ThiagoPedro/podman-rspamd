@@ -1,0 +1,17 @@
+# Internal bridge network dedicated to Rspamd <-> Redis traffic (R06).
+# Internal=true removes the external default route/NAT for this network while
+# keeping the project's static IPv4 subnet and internal aardvark-dns resolution.
+# Only Rspamd (dual-homed) and Redis (this network only) attach to it.
+# Subnet 10.222.1.0/24 is adjacent to, but does not overlap, the original
+# podman-rspamd-net 10.222.0.0/24; verify host/VPN routes before deployment.
+[Network]
+NetworkName=podman-rspamd-redis-net
+Driver=bridge
+Subnet=10.222.1.0/24
+Gateway=10.222.1.1
+Internal=true
+Label=io.github.thiagopedro.podman-rspamd.project=podman-rspamd
+Label=io.github.thiagopedro.podman-rspamd.revision=R04
+
+[Quadlet]
+DefaultDependencies=false

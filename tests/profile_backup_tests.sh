@@ -119,6 +119,7 @@ if cmd in ("inspect",):
     f = fmt()
     if "State.Status" in f: print(c.get("status", "exited"))
     elif "HostConfig.Tmpfs" in f: print(json.dumps(c.get("tmpfs", {})))
+    elif "NetworkSettings.Networks" in f: print(c.get("networks", ""))
     elif "Mounts" in f: print(c.get("mounts", ""))
     else: print(c.get("id", "cid"))
     sys.exit(0)
@@ -191,7 +192,12 @@ if cmd == "network":
         n = s.get("networks", {}).get(target)
         if n is None: sys.exit(1)
         if "ID" in fmt(): print("netid-" + target)
-        else: print(json.dumps([{"name": target, "subnets": [{"subnet": x} for x in n.get("subnets", [])]}]))
+        else:
+            default_sub = "10.222.1.0/24" if target == "podman-rspamd-redis-net" else "10.222.0.0/24"
+            default_gw = "10.222.1.1" if target == "podman-rspamd-redis-net" else "10.222.0.1"
+            subnets = n.get("subnets", [default_sub])
+            labels = n.get("labels", {"io.github.thiagopedro.podman-rspamd.project": "podman-rspamd", "io.github.thiagopedro.podman-rspamd.revision": "R04"})
+            print(json.dumps([{"name": target, "driver": n.get("driver", "bridge"), "internal": n.get("internal", target == "podman-rspamd-redis-net"), "labels": labels, "ipv6_enabled": n.get("ipv6_enabled", False), "subnets": [{"subnet": x, "gateway": n.get("gateway", default_gw)} for x in subnets], "containers": n.get("containers", {})}]))
         sys.exit(0)
     if sub == "rm":
         s.get("networks", {}).pop(positional(2)[0], None); save(s); sys.exit(0)
@@ -238,6 +244,11 @@ SH
 cat > "$STUB_BIN/buildah" <<'SH'
 #!/usr/bin/env bash
 echo "buildah version 1.39.3 (stub)"
+SH
+cat > "$STUB_BIN/ip" <<'SH'
+#!/usr/bin/env bash
+printf 'ip %s\n' "$*" >> "${STUB_DIR:?}/calls.log"
+echo '[]'
 SH
 chmod +x "$STUB_BIN"/*
 
@@ -288,6 +299,7 @@ make_fixture() {
   if [[ "$quad_profile" == "stateless" ]]; then
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-rspamd-stateless.container" "$qd/podman-rspamd-rspamd.container"
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-net.network" "$qd/podman-rspamd-net.network"
+    install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-redis-net.network" "$qd/podman-rspamd-redis-net.network"
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-redis-data.volume" "$qd/podman-rspamd-redis-data.volume"
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-unbound.container" "$qd/podman-rspamd-unbound.container"
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-redis.container" "$qd/podman-rspamd-redis.container"
@@ -295,6 +307,7 @@ make_fixture() {
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-rspamd.container" "$qd/podman-rspamd-rspamd.container"
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-rspamd-data.volume" "$qd/podman-rspamd-rspamd-data.volume"
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-net.network" "$qd/podman-rspamd-net.network"
+    install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-redis-net.network" "$qd/podman-rspamd-redis-net.network"
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-redis-data.volume" "$qd/podman-rspamd-redis-data.volume"
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-unbound.container" "$qd/podman-rspamd-unbound.container"
     install -m 0644 "$PROJECT_DIR/quadlet/podman-rspamd-redis.container" "$qd/podman-rspamd-redis.container"

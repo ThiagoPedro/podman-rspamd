@@ -319,10 +319,53 @@ revision is required for any image or configuration change:
    (`images/*/image.lock` pins), run `install.sh`/`start.sh`; if data migration
    required it, use the pre-update backup with `restore.sh` in a clean state.
 
+### 6.1 R06 migration (R05.1 -> R06) and rollback (R06 -> R05.1)
+
+R06 adds the internal Redis network `podman-rspamd-redis-net`
+(`Internal=true`, `10.222.1.0/24`, Redis `10.222.1.2`) and moves Rspamd to
+dual-homed per-network IPs (`10.222.0.4` original + `10.222.1.3` internal).
+Images/locks, Redis auth, volumes, profiles and backup format are unchanged.
+There is **no hot migration**: use the stopped, verified sequence for each
+profile (`deployment`, `stateless`; `lab` for tests):
+
+```bash
+bash scripts/stop.sh
+bash scripts/backup.sh --output /secure/path/pre-profile-change-backup
+python3 scripts/backup_manifest.py --from /secure/path/pre-profile-change-backup
+bash scripts/uninstall.sh            # no --purge: keeps volumes, state and secret files
+# deploy the target tree (R06 for migration, baseline R05.1 for rollback)
+bash scripts/install.sh              # same profile marker is reused; do not mix old/new containers
+bash scripts/start.sh
+```
+
+- Migration R05.1 -> R06: R05.1's single network/Redis `10.222.0.3` is replaced
+  by `podman-rspamd-net` + internal `podman-rspamd-redis-net`; data volumes,
+  `~/podman-rspamd` config/marker and local secret files are preserved.
+- Rollback R06 -> R05.1: same sequence with the preserved R05.1 tree; R05.1
+  recreates only `podman-rspamd-net` (`10.222.0.3` for Redis). Redis data keys
+  and Rspamd data volumes stay; R06 network is not part of backup data.
+- Backups remain format `R05_1`; a backup made by R05.1 restores into R06 and a
+  backup made by R06 restores into R05.1 (install/start recreate the target
+  revision's networks). `restore.sh` itself does not create networks.
+- Before install/start, fail-closed network preflight refuses an existing
+  project network with divergent identity/config (for example a same-name
+  non-internal network), a Podman network/host IPv4 route overlapping either
+  project subnet, or an inspection error. Quadlet does not update existing
+  networks; resolve a conflict manually without deleting foreign resources.
+- Verify `podman-rspamd-redis-net` against production VPN/routes before
+  deployment; do not assume the lab subnet is free in production.
+- After start, `bash tests/redis_isolation_probe.sh` verifies routes, alias,
+  external-egress negative/positive controls, auth and AOF on the running stack.
+- Limitations: profile functional differences are the same as R05.1 (rollback
+  `stateless` -> `deployment` does not make deployment apply Redis
+  dynconf/history/Hyperscan); `Internal=true` is not absolute isolation
+  (privileged host/Podman socket/authorized internal workloads/Rspamd proxy).
+  See [NETWORK_ISOLATION.md](NETWORK_ISOLATION.md).
+
 ## 7. Uninstall
 
 ```bash
-# Remove units, containers, Podman secrets and network; KEEP volumes + ~/podman-rspamd
+# Remove units, containers, Podman secrets and project networks (R06: both, only with identity/no-container proof); KEEP volumes + ~/podman-rspamd
 bash scripts/uninstall.sh
 
 # Also remove the active profile's named volumes and ~/podman-rspamd
@@ -335,8 +378,14 @@ proven R04.1 legacy layout) and checks config/Quadlet consistency **before**
 stopping or removing anything. An invalid/unreadable/ambiguous marker or a
 profile/Quadlet/config mismatch aborts with non-destructive repair guidance and
 zero changes; it never guesses `deployment` and never deletes the legacy volume
-on a corrupted stateless profile. Images are never removed automatically and
-no prune/reset is used. When an
+on a corrupted stateless profile. For R06, each project network
+(`podman-rspamd-net`, `podman-rspamd-redis-net`) is removed only after strict
+inspection proves the expected project labels/bridge/internal/subnet/gateway
+and enumeration shows **no** container (including foreign containers) is
+attached. A divergent/foreign network or any list/inspect error is reported
+explicitly, left untouched, and makes uninstall exit non-zero; it is never
+removed or adopted by name guessing and no `--force` network removal is used.
+Images are never removed automatically and no prune/reset is used. When an
 image is no longer needed, remove it by exact reference printed by the script:
 
 ```bash
@@ -350,6 +399,8 @@ podman rmi localhost/rspamd-lab-unbound:1.26.3-deb13u1-r02
 | Symptom | Checks and resolution |
 | --- | --- |
 | `install.sh`: port already in use | `ss -H -ltn 'sport = :11332 or sport = :11333 or sport = :11334'`. Stop the conflicting process or keep this stack running (reinstall is then treated as an update). |
+| R06 network preflight refused (divergent project network, subnet overlap, host route overlap, inspect/list/ip error) | Do not delete or force-remove the conflicting/foreign resource. Inspect `podman network inspect podman-rspamd-net podman-rspamd-redis-net`, `podman network ls -q`, `ip -4 route show table all`; an existing project network must match labels/bridge/internal/subnet/gateway exactly (Quadlet does not update existing networks). Resolve divergences manually with operator approval; no image/state/secret/Quadlet was changed by the refused command. |
+| `uninstall.sh` exits non-zero with network refusal/error | An owned-looking project network could not be proven (wrong labels/config) or still has an attached container (possibly foreign), or network list/inspect failed. Nothing unsafe was removed; inspect the reported network/containers and clean up only proven resources manually. |
 | `Podman rootless=true is required` | Run as a normal user with rootless Podman configured; do not use `sudo`. |
 | `systemd --user is not reachable` / unit not generated | Ensure `dbus-user-session`, linger (`loginctl enable-linger "$USER"`), then `systemctl --user daemon-reload` and check `journalctl --user`. On WSL, `systemd=true` must be enabled in `/etc/wsl.conf`. |
 | `podman-rspamd image verified ... != lock` | The local image differs from `images/rspamd/image.lock`. Rebuild with the locked Containerfile/toolchain or import the approved archive. Never edit the lock casually. |

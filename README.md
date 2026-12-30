@@ -11,16 +11,19 @@ Build, install and distribute **Rspamd 4.3.5** with **Redis 8.12.2** and
 Debian — no Docker Engine, no Docker Compose, no Podman Compose, no Alpine and
 no privileged containers.
 
-> **Project status:** repository revision `R05.1` (operational safety
-> corrections C1-C4 plus the opt-in `stateless` profile); image release remains
-> `4.3.5-r04` with the same pinned digests and locks in `images/`. Runtime
-> results in this documentation were validated with the isolated test battery
-> (`tests/isolated_e2e.sh`, 179 checks), the deployment-profile battery
+> **Project status:** repository revision `R06` (Redis network isolation),
+> homologated as of 2026-12-30; the OCI image release remains `4.3.5-r04` with
+> the same pinned digests and locks in `images/`. R06 is
+> preventive hardening (not a CVE fix): Redis joins only the native internal
+> Podman bridge `podman-rspamd-redis-net` (`Internal=true`,
+> `10.222.1.0/24`), while Rspamd stays dual-homed and keeps its DNS/egress.
+> Runtime results in this documentation were validated with the isolated test
+> battery (`tests/isolated_e2e.sh`), the deployment-profile battery
 > (`tests/deployment_profile_e2e.sh`), the standalone smoke test
 > (`tests/standalone_smoke.sh`) and the disposable-user stateless E2E
-> (`tests/stateless_e2e.sh`, 185 checks) on Debian 13 / Podman 5.4.2 / Buildah
-> 1.39.3. The default profile remains `deployment`. No image or package has been
-> published to any registry or release.
+> (`tests/stateless_e2e.sh`) on Debian 13 / Podman 5.4.2 / Buildah 1.39.3. The
+> default profile remains `deployment`. No image or package has been published
+> to any registry or release.
 
 ## Contents
 
@@ -77,16 +80,25 @@ run the Rspamd anti-spam engine on a single Linux host:
   normal/HTTP scan `11333`, controller `11334`. Published only on
   `127.0.0.1:11332-11334`. Runs as UID/GID `11333` with all capabilities
   dropped and `no-new-privileges`.
-- **Redis** (`podman-rspamd-redis`, `10.222.0.3`): Bayes/history/greylist state;
-  `requirepass` from a Podman secret, protected mode on, no host port, AOF/RDB
-  in the named volume `podman-rspamd-redis-data` (`/data`).
+- **Redis** (`podman-rspamd-redis`, `10.222.1.2`, R06): Bayes/history/greylist
+  state; `requirepass` from a Podman secret, protected mode on, no host port,
+  AOF/RDB in the named volume `podman-rspamd-redis-data` (`/data`). Attached
+  **only** to the internal bridge network `podman-rspamd-redis-net`
+  (`Internal=true`, `10.222.1.0/24`), without an external default route/NAT.
 - **Unbound** (`podman-rspamd-unbound`, `10.222.0.2`): recursive,
   DNSSEC-validating resolver built from Debian packages; no public forwarders;
   read-only rootfs, all capabilities dropped, no host port, access control
   limited to `10.222.0.0/24`.
-- **Private network** `podman-rspamd-net` (`10.222.0.0/24`, gateway
-  `10.222.0.1`) with internal DNS; Redis and Unbound are reachable only from
-  this network.
+- **Two private networks (R06):** original `podman-rspamd-net`
+  (`10.222.0.0/24`, gateway `10.222.0.1`) keeps Unbound and Rspamd and provides
+  Rspamd egress/default route plus internal DNS; dedicated internal
+  `podman-rspamd-redis-net` (`10.222.1.0/24`, gateway `10.222.1.1`,
+  `Internal=true`) connects only Rspamd (`10.222.1.3`) and Redis (`10.222.1.2`).
+  Unbound is reachable only on the original network; Redis only on the
+  internal network. See [docs/NETWORK_ISOLATION.md](docs/NETWORK_ISOLATION.md)
+  for the topology, collision checks, migration/rollback and the limitation
+  that `Internal=true` is not absolute isolation against a privileged host,
+  authorized workloads or Rspamd acting as a proxy.
 - **Persistence:** `deployment`/`lab` use named volumes
   `podman-rspamd-rspamd-data` (`/var/lib/rspamd`) and
   `podman-rspamd-redis-data` (`/data`). The opt-in **`stateless`** profile
@@ -414,7 +426,7 @@ journalctl --user -u podman-rspamd-rspamd.service -n 100 --no-pager
 | `11332/tcp` | Rspamd proxy worker | Sendmail Milter v6 for MTA integration | `127.0.0.1` only |
 | `11333/tcp` | Rspamd normal worker | HTTP scan API (`/checkv2`) | `127.0.0.1` only |
 | `11334/tcp` | Rspamd controller | HTTP controller/UI/API (`/ping` open; `/ready`, `/stat`, learn endpoints authenticated) | `127.0.0.1` only |
-| `6379/tcp` | Redis | Redis protocol with `requirepass` | Private network `10.222.0.3` only |
+| `6379/tcp` | Redis | Redis protocol with `requirepass` | Internal Redis network `podman-rspamd-redis-net` (`10.222.1.2`) only; never published |
 | `5335/tcp+udp` | Unbound | Recursive DNS + DNSSEC | Private network `10.222.0.2` only |
 | `53/tcp+udp` (egress) | Unbound → Internet | Root/authoritative DNS and RBL lookups | Outbound via Podman NAT |
 
@@ -650,12 +662,19 @@ PODMAN_RSPAMD_ALLOW_HOME_QUADLET_TEST=1 bash tests/stateless_e2e.sh
 
 # Stubbed safety tests (non-root, isolated temp HOME, no network/Podman storage):
 # C1 fail-closed preflight/ownership cleanup + C2/C3 profile/marker/backup/restore
+# + R06 two-network preflight/ownership negatives
 bash tests/stateless_preflight_tests.sh
 bash tests/profile_backup_tests.sh
+bash tests/r06_network_tests.sh
+
+# R06 read-only probe of a running deployment/lab/stateless stack
+# (internal network/routes/no external egress/Redis alias/auth/persistence)
+bash tests/redis_isolation_probe.sh
 ```
 
 The isolated batteries use their own Podman storage (`--root/--runroot`),
-network `podman-rspamd-net` (`10.222.0.0/24`), temporary state and loopback
+networks `podman-rspamd-net` (`10.222.0.0/24`) and internal
+`podman-rspamd-redis-net` (`10.222.1.0/24`), temporary state and loopback
 ports `28132-28134`, and snapshot the default Podman storage before/after. They
 cover build + lock verification, Debian base, Rspamd 4.3.5, OCI metadata and
 layer/runtime identity with the official base, rootless execution, privileges
@@ -714,6 +733,16 @@ More detailed runbooks: [docs/OPERATIONS.md](docs/OPERATIONS.md).
   its OCI archive. Image updates require a reviewed relock and full tests.
 - DNS/RBL tests depend on external DNS and public test points; restricted
   networks may need dedicated production DNS/RBL arrangements.
+- **R06 Redis network isolation limits:** `Internal=true` removes the external
+  route/NAT from Redis's network but is **not absolute isolation**; a
+  privileged host, the rootless user/Podman socket, an authorized workload on
+  the internal network, or Rspamd acting as a proxy/forwarder (Rspamd is
+  intentionally dual-homed for DNS/egress) can still move traffic. R06 is
+  preventive hardening without a CVE claim, keeps images/locks unchanged, and
+  requires verifying `10.222.1.0/24` against production host/VPN routes before
+  deployment (do not assume the lab subnet is free in production). Migration
+  and rollback are stopped/backup/uninstall(no purge)/install sequences; no hot
+  migration is promised. See [docs/NETWORK_ISOLATION.md](docs/NETWORK_ISOLATION.md).
 - **`stateless` limitations (R05.1):** `/var/lib/rspamd` is a 64 MiB
   ephemeral tmpfs, so RRD/statistics graphs and local `.map`/compiled caches
   reset on container recreation (rebuilt/recreated on start; not migrated to
@@ -763,8 +792,9 @@ More detailed runbooks: [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Documentation
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — topology, units, health model, data flows and diagrams
-- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — profiles, ports, environment variables, secrets and rotation
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - topology, units, health model, data flows and diagrams
+- [docs/NETWORK_ISOLATION.md](docs/NETWORK_ISOLATION.md) - R06: internal Redis network, subnet decision, fail-closed preflight, migration/rollback and limitations
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) - profiles, ports, environment variables, secrets and rotation
 - [docs/IMAGES.md](docs/IMAGES.md) — image identities, official vs derived, locks, reproducibility and update policy
 - [docs/OCI_DISTRIBUTION.md](docs/OCI_DISTRIBUTION.md) — export/import, validation, fail-closed rules and future manual publication
 - [docs/OPERATIONS.md](docs/OPERATIONS.md) — install, lifecycle, backup/restore, update, uninstall and troubleshooting

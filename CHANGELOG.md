@@ -5,6 +5,83 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Image versions use `<rspamd-version>-r<revision>` tags; the OCI identity of
 every image is pinned by digest in `images/*/image.lock`.
 
+## [R06] - 2026-12-30
+
+Redis network isolation hardening using native Podman/Quadlet and Rspamd
+configuration only. **Preventive hardening, not a CVE fix**; no claim of
+absolute isolation (privileged host, rootless user/Podman socket, authorized
+internal workloads or Rspamd acting as a proxy can still move traffic).
+Images/Containerfile/locks, image version `4.3.5-r04`, `PROJECT_REVISION=R04`,
+Unbound config, Redis authentication/volume, profiles, backup format and
+`servers = "podman-rspamd-redis:6379"` remain unchanged. Homologated as
+repository revision R06; release not yet published.
+
+### Added
+
+- `quadlet/podman-rspamd-redis-net.network`: internal bridge
+  `podman-rspamd-redis-net` (`Internal=true`, `10.222.1.0/24`, gateway
+  `10.222.1.1`, project/revision labels).
+- `docs/NETWORK_ISOLATION.md`: topology, subnet/collision decision, Podman
+  5.4.2 per-network IP compatibility, migration/rollback, limits, references
+  and credit to Podman discussion #30616.
+- `tests/redis_isolation_probe.sh` (read-only real stack probe) and
+  `tests/r06_network_tests.sh` (stubbed fail-closed preflight/ownership
+  negatives).
+
+### Changed
+
+- Redis Quadlet attaches **only** to `podman-rspamd-redis-net` with per-network
+  IP `10.222.1.2` (`Network=...:ip=...`); old `10.222.0.3` on the original
+  network is no longer used. Redis/Unbound still publish no ports.
+- Deployment/lab and stateless Rspamd Quadlets are dual-homed with per-network
+  IPs: original `podman-rspamd-net` first (`10.222.0.4`, keeps default
+  route/egress/DNS), then internal `podman-rspamd-redis-net` (`10.222.1.3`).
+  Global `IP=` is removed for the multi-network Rspamd containers.
+- `scripts/common.sh`: network constants/helpers (`NETWORKS`, specs,
+  `network_json_matches_expected`, `validate_project_networks_preflight`).
+- `scripts/install.sh`/`scripts/start.sh`: fail-closed network preflight before
+  any mutation/services (existing project network identity/config, Podman
+  subnet overlaps for both project subnets, host IPv4 route overlaps,
+  list/inspect/route errors); install adds the new network Quadlet.
+- `scripts/uninstall.sh`: removes each of the two project networks only after
+  identity/config proof and no attached container (including foreign);
+  refusals/inspection errors are explicit, leave foreign resources untouched
+  and exit non-zero.
+- Tests/docs updated for two networks: `check_quadlets`, `deployment_profile_e2e`,
+  `isolated_e2e`, `stateless_e2e` (both subnets/ownership/cleanup),
+  `stateless_preflight_tests`, `profile_backup_tests`, README EN/PT-BR,
+  ARCHITECTURE/CONFIGURATION/OPERATIONS/SECURITY_MODEL/SECURITY, quadlet/tests
+  README and SVG text. Test stability only: `tests/stateless_checks.py` refreshes
+  the fixed `Date` header of the synthetic benign fixture in memory at send time
+  so Rspamd does not add `DATE_IN_PAST` (+1.0) when the wall clock is >48 h past
+  the fixture date; the repository fixture and exact score assertion (1.2) are
+  unchanged (not a product behavior change).
+
+### Migration/rollback
+
+No hot migration: stop -> verified backup -> `uninstall.sh` (no `--purge`) ->
+`install.sh`/`start.sh` with R06 (or R05.1 for rollback), same profile marker;
+volumes/secrets/state preserved. Backup format stays `R05.1`; network is not
+part of backup data.
+
+### Validated (disposable user)
+
+See `docs/NETWORK_ISOLATION.md` section 7. Static 46/0, Quadlet 145/0, R06
+stub network tests 84/0,
+C1 preflight 92/0, C2/C3 profile/backup 163/0, Redis isolation probe 35/0,
+standalone 33/0, deployment profile 92/0, isolated lab 186/0, real stateless
+E2E 197/0, real R05.1->R06->R05.1 migration/rollback and backup/restore
+profiles 135/0 (deployment, stateless, lab). Test-stability only (no product
+behavior or assertion change): `tests/fixtures/learn-ham.eml` synthetic source
+IP changed from `192.0.2.12` to `192.0.2.10` after public Spamhaus ZEN/PBL
+started listing `192.0.2.12`; `tests/stateless_checks.py` refreshes the fixed
+benign fixture `Date` header in memory (see above).
+
+Limitations: lab subnet `10.222.1.0/24` must be rechecked against production
+VPN/routes; IPv4-only project networks (`ipv6_enabled=false`); internal network
+is not absolute isolation; full WSL/systemd-user reboot not executed (unit
+restarts/daemon-reload covered).
+
 ## [R05.1] - 2026-12-29
 
 Focused safety corrections C1–C4 on top of R05. R05

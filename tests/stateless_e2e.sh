@@ -4,7 +4,9 @@
 #
 # SAFETY: this test installs into the current user's ${HOME}/podman-rspamd,
 # $HOME/.config/containers/systemd and rootless Podman storage, publishes
-# loopback ports 11332-11334 and uses the 10.222.0.0/24 rootless network.
+# loopback ports 11332-11334 and uses the two R06 rootless networks
+# (podman-rspamd-net 10.222.0.0/24 and internal podman-rspamd-redis-net
+# 10.222.1.0/24).
 # Run it ONLY as a disposable test Linux user (dedicated HOME, XDG_RUNTIME_DIR
 # and systemd --user manager), never in the operator's real HOME or alongside
 # another podman-rspamd/lab stack in the same user namespace.
@@ -107,10 +109,12 @@ record_owned_resources() {
       printf 'secret\t%s\t%s\n' "$s" "$id" >> "$tmpf" || return 1
     fi
   done
-  if podman network exists podman-rspamd-net >/dev/null 2>&1; then
-    id="$(podman network inspect podman-rspamd-net --format '{{.ID}}' 2>/dev/null)" || return 1
-    printf 'network\tpodman-rspamd-net\t%s\n' "$id" >> "$tmpf" || return 1
-  fi
+  for net in "${NETWORKS[@]}"; do
+    if podman network exists "$net" >/dev/null 2>&1; then
+      id="$(podman network inspect "$net" --format '{{.ID}}' 2>/dev/null)" || return 1
+      printf 'network\t%s\t%s\n' "$net" "$id" >> "$tmpf" || return 1
+    fi
+  done
   if [[ -d "${HOME}/.config/containers/systemd" ]]; then
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
@@ -152,10 +156,12 @@ verify_owned_resources() {
       printf 'secret\t%s\t%s\n' "$s" "$id" >> "$cur" || return 1
     fi
   done
-  if podman network exists podman-rspamd-net >/dev/null 2>&1; then
-    id="$(podman network inspect podman-rspamd-net --format '{{.ID}}' 2>/dev/null)" || return 1
-    printf 'network\tpodman-rspamd-net\t%s\n' "$id" >> "$cur" || return 1
-  fi
+  for net in "${NETWORKS[@]}"; do
+    if podman network exists "$net" >/dev/null 2>&1; then
+      id="$(podman network inspect "$net" --format '{{.ID}}' 2>/dev/null)" || return 1
+      printf 'network\t%s\t%s\n' "$net" "$id" >> "$cur" || return 1
+    fi
+  done
   if [[ -d "${HOME}/.config/containers/systemd" ]]; then
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
@@ -224,12 +230,14 @@ cleanup_owned_resources() {
       fi
     fi
   done
-  if podman network exists podman-rspamd-net >/dev/null 2>&1; then
-    id="$(podman network inspect podman-rspamd-net --format '{{.ID}}' 2>/dev/null)"
-    if grep -Fxq -- "$(printf 'network\tpodman-rspamd-net\t%s' "$id")" "$OWNED_FILE"; then
-      podman network rm podman-rspamd-net >/dev/null 2>&1 || true
+  for net in "${NETWORKS[@]}"; do
+    if podman network exists "$net" >/dev/null 2>&1; then
+      id="$(podman network inspect "$net" --format '{{.ID}}' 2>/dev/null)"
+      if grep -Fxq -- "$(printf 'network\t%s\t%s' "$net" "$id")" "$OWNED_FILE"; then
+        podman network rm "$net" >/dev/null 2>&1 || true
+      fi
     fi
-  fi
+  done
   # Volumes: verify creation identity/label before removal.
   for v in podman-rspamd-rspamd-data podman-rspamd-redis-data; do
     if podman volume exists "$v" >/dev/null 2>&1; then
@@ -342,7 +350,7 @@ while IFS= read -r nid; do
   if ! n_json="$(podman network inspect "$nid" 2>&1)"; then preflight_fail "network subnet inspection failed for $nid: $n_json"; fi
   subnet_out="$(NET_JSON="$n_json" python3 - <<'PY' 2>&1
 import ipaddress, json, os, sys
-target = ipaddress.ip_network("10.222.0.0/24")
+targets = [ipaddress.ip_network("10.222.0.0/24"), ipaddress.ip_network("10.222.1.0/24")]
 try:
     data = json.loads(os.environ["NET_JSON"])
 except Exception as exc:
@@ -357,15 +365,47 @@ for n in data:
             net = ipaddress.ip_network(str(sn), strict=False)
         except Exception as exc:
             print(f"invalid subnet {sn!r}: {exc}"); sys.exit(2)
-        if net.overlaps(target):
-            print(f"subnet {net} overlaps test subnet {target}"); sys.exit(3)
+        for target in targets:
+            if net.overlaps(target):
+                print(f"subnet {net} overlaps test subnet {target}"); sys.exit(3)
 sys.exit(0)
 PY
 )"
   subnet_rc=$?
-  (( subnet_rc == 0 )) || preflight_fail "subnet 10.222.0.0/24 inspection/collision failed: ${subnet_out}"
+  (( subnet_rc == 0 )) || preflight_fail "project subnets 10.222.0.0/24 or 10.222.1.0/24 inspection/collision failed: ${subnet_out}"
 done <<<"$n_ids"
-ok "no pre-existing project networks or 10.222.0.0/24 subnet overlap"
+ok "no pre-existing project networks or 10.222.0.0/24/10.222.1.0/24 subnet overlap"
+if ! route_json="$(ip -j -4 route show table all 2>&1)"; then
+  preflight_fail "host IPv4 route inspection failed: $route_json"
+fi
+route_out="$(ROUTE_JSON="$route_json" python3 - <<'PY' 2>&1
+import ipaddress, json, os, sys
+targets = [ipaddress.ip_network("10.222.0.0/24"), ipaddress.ip_network("10.222.1.0/24")]
+try:
+    routes = json.loads(os.environ["ROUTE_JSON"] or "[]")
+except Exception as exc:
+    print(f"invalid host route JSON: {exc}"); sys.exit(2)
+if not isinstance(routes, list):
+    print("unexpected host route JSON shape"); sys.exit(2)
+for r in routes:
+    if not isinstance(r, dict):
+        print("invalid host route entry"); sys.exit(2)
+    dst = str(r.get("dst", "default"))
+    if dst == "default":
+        continue
+    try:
+        net = ipaddress.ip_network(dst, strict=False)
+    except Exception as exc:
+        print(f"invalid host route destination {dst!r}: {exc}"); sys.exit(2)
+    for target in targets:
+        if net.overlaps(target):
+            print(f"host route {net} overlaps project subnet {target}"); sys.exit(3)
+sys.exit(0)
+PY
+)"
+route_rc=$?
+(( route_rc == 0 )) || preflight_fail "host IPv4 route overlap/collision check failed: ${route_out}"
+ok "no host IPv4 route overlaps project subnets 10.222.0.0/24 or 10.222.1.0/24"
 if ! s_list="$(podman secret ls --format '{{.Name}}' 2>&1)"; then preflight_fail "secret inspection failed: $s_list"; fi
 [[ -z "$(grep -E '^podman-rspamd' <<<"$s_list" || true)" ]] || preflight_fail "pre-existing project secrets: $(grep -E '^podman-rspamd' <<<"$s_list" | tr '\n' ' ')"
 ok "no pre-existing project secrets"
@@ -491,6 +531,23 @@ expect_contains "Rspamd controller published only on loopback 11334" "127.0.0.1:
 expect_not_contains "Rspamd publishes no wildcard address" "0.0.0.0" "$ports"
 expect_eq "Redis publishes no host port" "" "$(podman port podman-rspamd-redis 2>/dev/null || true)"
 expect_eq "Unbound publishes no host port" "" "$(podman port podman-rspamd-unbound 2>/dev/null || true)"
+r06_nets="$(podman network ls --format '{{.Name}}' | grep -E '^podman-rspamd' | sort | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "two R06 project networks exist" "podman-rspamd-net podman-rspamd-redis-net" "$r06_nets"
+redis_net_json="$(podman network inspect "$REDIS_NETWORK" 2>&1)"
+expect_contains "stateless Redis network is internal" '"internal": true' "$redis_net_json"
+expect_contains "stateless Redis network subnet is 10.222.1.0/24" '"subnet": "10.222.1.0/24"' "$redis_net_json"
+orig_net_json="$(podman network inspect "$NETWORK" 2>&1)"
+expect_contains "stateless original network subnet is 10.222.0.0/24" '"subnet": "10.222.0.0/24"' "$orig_net_json"
+expect_not_contains "stateless original network is not internal" '"internal": true' "$orig_net_json"
+st_r_nets="$(podman inspect podman-rspamd-rspamd --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}')"
+st_redis_nets="$(podman inspect podman-rspamd-redis --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}')"
+st_unbound_nets="$(podman inspect podman-rspamd-unbound --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}')"
+expect_contains "stateless Rspamd attached to original network" "$NETWORK" "$st_r_nets"
+expect_contains "stateless Rspamd attached to internal Redis network" "$REDIS_NETWORK" "$st_r_nets"
+expect_contains "stateless Redis attached to internal Redis network" "$REDIS_NETWORK" "$st_redis_nets"
+expect_not_contains "stateless Redis not attached to original network" "$NETWORK" "$st_redis_nets"
+expect_contains "stateless Unbound attached to original network" "$NETWORK" "$st_unbound_nets"
+expect_not_contains "stateless Unbound not attached to internal Redis network" "$REDIS_NETWORK" "$st_unbound_nets"
 
 section "3. Configtest, sanitized effective config, auth/secrets"
 ct="$(podman exec podman-rspamd-rspamd rspamadm configtest 2>&1)"; rc=$?

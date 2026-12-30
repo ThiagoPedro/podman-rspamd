@@ -16,12 +16,21 @@ Trust boundaries:
 1. **Host user session (`systemd --user`)** — rootless Podman runs inside the
    user namespace; container root maps to the unprivileged host user. Root on
    the host/VM is outside this boundary.
-2. **Private bridge network `10.222.0.0/24`** — only the three stack containers
-   attach; Redis/Unbound are reachable only here, not from the host.
-3. **Loopback published ports `127.0.0.1:11332-11334`** — reachable by any local
+2. **Private bridge network `10.222.0.0/24`** - Unbound and Rspamd attach
+   (Rspamd also for default route/egress); Unbound is reachable only here, not
+   from the host.
+3. **Internal bridge network `podman-rspamd-redis-net`
+   (`10.222.1.0/24`, `Internal=true`, R06)** - only Rspamd (`10.222.1.3`) and
+   Redis (`10.222.1.2`) attach; Redis has no external default route/NAT and
+   is reachable only here (not from the original network or host). This blocks
+   direct external routing from the Redis network, but is not absolute
+   isolation against a privileged host, Podman socket/rootless user,
+   authorized workloads on the internal network, or Rspamd acting as a proxy.
+4. **Loopback published ports `127.0.0.1:11332-11334`** - reachable by any local
    process/user on the host; loopback is not a multi-tenant security boundary.
-4. **External DNS/Internet** — Unbound recursion and RBL queries exit through
-   Podman NAT; responses are validated by DNSSEC where signed.
+5. **External DNS/Internet** - Unbound recursion and RBL queries exit through
+   Podman NAT from the original network; responses are validated by DNSSEC
+   where signed.
 
 ## 2. Controls implemented
 
@@ -46,6 +55,15 @@ Trust boundaries:
 - **Network exposure:** only Rspamd workers are published, on `127.0.0.1`;
   Redis (`6379`) and Unbound (`5335`) have no published ports (verified).
   Unbound access-control allows only `10.222.0.0/24` and refuses the rest.
+  **R06:** Redis is attached exclusively to the internal bridge
+  `podman-rspamd-redis-net` (`Internal=true`, `10.222.1.0/24`); direct external
+  IPv4 TCP from Redis fails with route unreachable while positive controls from
+  Rspamd/host succeed; Redis has no IPv4/IPv6 default route; Rspamd stays
+  dual-homed with original network first for egress/default route and Rspamd
+  resolves the Redis alias to `10.222.1.2`. Install/start preflight fails closed
+  on same-name divergent/project foreign networks, subnet overlap with other
+  Podman networks or host IPv4 routes, and inspection errors; uninstall removes
+  each network only after identity/config and no-attached-container proof.
 - **Redis authentication:** `requirepass` from Podman secret as first config
   file, `protected-mode yes`, bound only on the private network; no-auth and
   wrong-password requests are refused during tests.
@@ -76,7 +94,8 @@ Trust boundaries:
 | Stateless: rollback misunderstanding | Rollback to `deployment` keeps Redis keys physically, but the deployment local file backend does not apply Redis dynconf overrides/history/Hyperscan cache; not automatic migration/functional restore. Export/apply overrides explicitly if needed |
 | Profile marker/file tampering or corruption | R05.1 validates `INSTALL_PROFILE` strictly and refuses invalid/unreadable/mismatched states before stop/remove/change; a proven legacy R04.1 layout without marker is accepted explicitly. `install.sh` commits the marker atomically and rolls back file/unit changes on failure; `uninstall.sh` validates before removal and preserves legacy volumes. A local attacker who can write the user's home can still alter marker/config; protect the user/HOME |
 | Backup metadata manipulation/old R05 backups | R05.1 manifest covers `BACKUP_INFO.txt` and the archive carries/validates the marker; restore validates profile/volume inventory/marker/config before creating state/volumes and refuses incomplete R05 backups. Keep manifest and backup together in trusted storage; SHA-256 is not a signature |
-| R05.1 revision scope | R05.1 is the current repository revision; validation results are laboratory/disposable-user evidence, not high-availability or production certification. Publication of images, OCI archives, packages or releases remains a manual operator decision |
+| R05.1/R06 revision scope | R05.1 and R06 are homologated repository revisions; R06 adds network isolation on top of R05.1. Validation results are laboratory/disposable-user evidence, not high-availability or production certification. Publication of images, OCI archives, packages or releases remains a manual operator decision |
+| R06 Redis network isolation limits | `Internal=true` removes external routing/NAT from Redis but is not absolute isolation: privileged host/root, rootless user/Podman socket, authorized workloads on the internal network, or Rspamd acting as a proxy/forwarder can still move traffic. Project networks are IPv4-only (`ipv6_enabled=false`, link-local IPv6 only). Verify `10.222.1.0/24` against production host/VPN routes before deployment; the lab-free subnet is not assumed production-free. R06 is preventive hardening with no CVE claim and changes no image/lock/auth/backup format |
 
 ## 3.1 Controller secret alternatives evaluated in R05 (A2)
 

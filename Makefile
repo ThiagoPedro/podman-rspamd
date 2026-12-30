@@ -3,7 +3,7 @@ SHELL := /bin/bash
 
 .PHONY: help build image unbound-image verify verify-rspamd verify-unbound \
         quadlet-check static-check docs-links test-isolated test-deployment \
-        test-standalone test-stateless test-safety install start stop uninstall export-rspamd export-unbound
+        test-standalone test-stateless test-safety test-r06-probe install start stop uninstall export-rspamd export-unbound
 
 help:
 	@echo "podman-rspamd targets"
@@ -17,7 +17,8 @@ help:
 	@echo "  make test-deployment  Isolated deployment-profile E2E; requires UNBOUND_OCI_ARCHIVE=/path/unbound_..._oci.tar"
 	@echo "  make test-standalone  Isolated standalone smoke test of the documented command (port 11334)"
 	@echo "  make test-stateless   Real Quadlet stateless/rollback E2E (disposable test user ONLY; set PODMAN_RSPAMD_ALLOW_HOME_QUADLET_TEST=1)"
-	@echo "  make test-safety      Stubbed C1 preflight and C2/C3 profile/backup/restore safety tests (old R04.1) and profile/marker/backup safety suites"
+	@echo "  make test-safety      Stubbed C1 preflight, C2/C3 profile/backup/restore and R06 two-network safety suites"
+	@echo "  make test-r06-probe   Read-only R06 Redis isolation probe against a running deployment/lab/stateless stack"
 	@echo "  make install          Install config/secrets/Quadlets in ~/podman-rspamd (does not start services)"
 	@echo "  make start            Start and wait for health/readiness"
 	@echo "  make stop             Stop services (data preserved)"
@@ -66,6 +67,10 @@ test-stateless:
 test-safety:
 	bash tests/stateless_preflight_tests.sh
 	bash tests/profile_backup_tests.sh
+	bash tests/r06_network_tests.sh
+
+test-r06-probe:
+	bash tests/redis_isolation_probe.sh
 
 install:
 	bash scripts/install.sh

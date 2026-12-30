@@ -394,9 +394,32 @@ VOLUMES=(
   "podman-rspamd-rspamd-data"
   "podman-rspamd-redis-data"
 )
+# R06 network topology:
+#   podman-rspamd-net (10.222.0.0/24, external/NAT egress, DNS) -> Unbound, Rspamd
+#   podman-rspamd-redis-net (10.222.1.0/24, Internal=true, no external route)
+#       -> Rspamd + Redis only; Redis is attached exclusively to this network.
 NETWORK="podman-rspamd-net"
+NETWORK_SUBNET="10.222.0.0/24"
+NETWORK_GATEWAY="10.222.0.1"
+REDIS_NETWORK="podman-rspamd-redis-net"
+REDIS_NETWORK_SUBNET="10.222.1.0/24"
+REDIS_NETWORK_GATEWAY="10.222.1.1"
+REDIS_NETWORK_REDIS_IP="10.222.1.2"
+REDIS_NETWORK_RSPAMD_IP="10.222.1.3"
+PROJECT_LABEL_KEY="io.github.thiagopedro.podman-rspamd.project"
+REVISION_LABEL_KEY="io.github.thiagopedro.podman-rspamd.revision"
+NETWORKS=(
+  "$NETWORK"
+  "$REDIS_NETWORK"
+)
+NETWORK_SUBNETS=(
+  "$NETWORK_SUBNET"
+  "$REDIS_NETWORK_SUBNET"
+)
+REDIS_NETWORK_QUADLET="podman-rspamd-redis-net.network"
 QUADLET_FILES=(
   "podman-rspamd-net.network"
+  "$REDIS_NETWORK_QUADLET"
   "podman-rspamd-rspamd-data.volume"
   "podman-rspamd-redis-data.volume"
   "podman-rspamd-unbound.container"
@@ -408,9 +431,219 @@ UNIT_SERVICES=(
   "podman-rspamd-redis.service"
   "podman-rspamd-unbound.service"
   "podman-rspamd-net-network.service"
+  "podman-rspamd-redis-net-network.service"
   "podman-rspamd-rspamd-data-volume.service"
   "podman-rspamd-redis-data-volume.service"
 )
+
+# Expected project network specifications (consumed by the fail-closed Python
+# preflight helpers below). Any error in list/inspect or any divergence refuses.
+project_networks_spec_json() {
+  printf '[{"name":"%s","subnet":"%s","gateway":"%s","internal":false},{"name":"%s","subnet":"%s","gateway":"%s","internal":true}]' \
+    "$NETWORK" "$NETWORK_SUBNET" "$NETWORK_GATEWAY" \
+    "$REDIS_NETWORK" "$REDIS_NETWORK_SUBNET" "$REDIS_NETWORK_GATEWAY"
+}
+
+# Validate one network inspect JSON object (passed in R06_NET_JSON, because
+# this python helper uses stdin for its own heredoc) against the exact expected
+# identity/config for <name>. Prints a refusal reason and returns non-zero on
+# any mismatch, inspection shape error, or foreign identity.
+network_json_matches_expected() {
+  local name="$1"
+  R06_NET_NAME="$name" \
+  R06_NET_SPEC="$(project_networks_spec_json)" \
+  R06_PROJECT_LABEL_KEY="$PROJECT_LABEL_KEY" \
+  R06_REVISION_LABEL_KEY="$REVISION_LABEL_KEY" \
+  R06_PROJECT_REVISION="$PROJECT_REVISION" \
+  python3 - <<'PY'
+import ipaddress, json, os, sys
+
+name = os.environ["R06_NET_NAME"]
+specs = {s["name"]: s for s in json.loads(os.environ["R06_NET_SPEC"])}
+if name not in specs:
+    print(f"unexpected project network name: {name}")
+    sys.exit(1)
+spec = specs[name]
+raw = os.environ.get("R06_NET_JSON", "")
+try:
+    data = json.loads(raw)
+except Exception as exc:
+    print(f"invalid JSON from podman network inspect {name}: {exc}")
+    sys.exit(1)
+if isinstance(data, list):
+    if len(data) != 1:
+        print(f"expected exactly one network object for {name}, got {len(data)}")
+        sys.exit(1)
+    net = data[0]
+elif isinstance(data, dict):
+    net = data
+else:
+    print(f"invalid network inspect shape for {name}")
+    sys.exit(1)
+problems = []
+if net.get("name") != name:
+    problems.append(f"name={net.get('name')!r} expected {name!r}")
+if net.get("driver") != "bridge":
+    problems.append(f"driver={net.get('driver')!r} expected 'bridge'")
+if bool(net.get("internal", False)) is not bool(spec["internal"]):
+    problems.append(f"internal={net.get('internal')!r} expected {spec['internal']!r}")
+labels = net.get("labels") or {}
+if labels.get(os.environ["R06_PROJECT_LABEL_KEY"]) != "podman-rspamd":
+    problems.append("missing/foreign project label")
+if labels.get(os.environ["R06_REVISION_LABEL_KEY"]) != os.environ["R06_PROJECT_REVISION"]:
+    problems.append("missing/foreign project revision label")
+subnets = net.get("subnets") or []
+if len(subnets) != 1 or not isinstance(subnets[0], dict):
+    problems.append(f"expected exactly one subnet, got {subnets!r}")
+else:
+    try:
+        got = ipaddress.ip_network(str(subnets[0].get("subnet", "")), strict=False)
+        exp = ipaddress.ip_network(spec["subnet"], strict=False)
+        if got != exp:
+            problems.append(f"subnet={got} expected {exp}")
+    except Exception as exc:
+        problems.append(f"invalid subnet {subnets[0].get('subnet')!r}: {exc}")
+    if str(subnets[0].get("gateway", "")) != spec["gateway"]:
+        problems.append(f"gateway={subnets[0].get('gateway')!r} expected {spec['gateway']!r}")
+if net.get("ipv6_enabled"):
+    problems.append("unexpected IPv6 enabled on IPv4-only project network")
+if problems:
+    print(f"{name}: " + "; ".join(problems))
+    sys.exit(1)
+PY
+}
+
+# Full fail-closed preflight used by install.sh/start.sh before any mutation:
+# - every existing project network must match its exact identity/config;
+# - every other Podman network must not overlap either project subnet;
+# - host IPv4 routes must not overlap either project subnet;
+# - any list/inspect/route-parse error refuses (errors are never treated as absence).
+validate_project_networks_preflight() {
+  R06_NET_SPEC="$(project_networks_spec_json)" \
+  R06_PROJECT_LABEL_KEY="$PROJECT_LABEL_KEY" \
+  R06_REVISION_LABEL_KEY="$REVISION_LABEL_KEY" \
+  R06_PROJECT_REVISION="$PROJECT_REVISION" \
+  python3 - "${PODMAN_CMD[@]}" <<'PY'
+import ipaddress, json, os, subprocess, sys
+
+podman = list(sys.argv[1:])
+if not podman:
+    print("REFUSED: empty Podman command")
+    sys.exit(1)
+specs = json.loads(os.environ["R06_NET_SPEC"])
+expected = {s["name"]: s for s in specs}
+
+def fail(msg):
+    print(msg)
+    sys.exit(1)
+
+def run(args):
+    try:
+        r = subprocess.run(podman + args, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        fail(f"network preflight command not found: {args[0] if args else 'podman'}: {exc}")
+    return r.returncode, r.stdout, r.stderr.strip()
+
+rc, out, err = run(["network", "ls", "--format", "{{.Name}}"])
+if rc != 0:
+    fail(f"podman network ls failed (rc={rc}): {err or out.strip()}")
+names = [line.strip() for line in out.splitlines() if line.strip()]
+networks = {}
+for name in names:
+    rc, jout, jerr = run(["network", "inspect", name])
+    if rc != 0:
+        fail(f"podman network inspect failed for {name} (rc={rc}): {jerr or jout.strip()}")
+    try:
+        data = json.loads(jout)
+    except Exception as exc:
+        fail(f"invalid JSON from podman network inspect {name}: {exc}")
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        fail(f"unexpected inspect shape for network {name}")
+    networks[name] = data[0]
+
+validated_project = set()
+all_targets = [ipaddress.ip_network(s["subnet"], strict=False) for s in specs]
+for name, spec in expected.items():
+    if name not in networks:
+        continue
+    net = networks[name]
+    problems = []
+    if net.get("name") != name:
+        problems.append(f"name={net.get('name')!r}")
+    if net.get("driver") != "bridge":
+        problems.append(f"driver={net.get('driver')!r} expected 'bridge'")
+    if bool(net.get("internal", False)) is not bool(spec["internal"]):
+        problems.append(f"internal={net.get('internal')!r} expected {spec['internal']!r}")
+    labels = net.get("labels") or {}
+    if labels.get(os.environ["R06_PROJECT_LABEL_KEY"]) != "podman-rspamd":
+        problems.append("missing/foreign project label")
+    if labels.get(os.environ["R06_REVISION_LABEL_KEY"]) != os.environ["R06_PROJECT_REVISION"]:
+        problems.append("missing/foreign project revision label")
+    subs = net.get("subnets") or []
+    if len(subs) != 1 or not isinstance(subs[0], dict):
+        problems.append(f"expected exactly one subnet, got {subs!r}")
+    else:
+        try:
+            got = ipaddress.ip_network(str(subs[0].get("subnet", "")), strict=False)
+            exp = ipaddress.ip_network(spec["subnet"], strict=False)
+            if got != exp:
+                problems.append(f"subnet={got} expected {exp}")
+        except Exception as exc:
+            problems.append(f"invalid subnet {subs[0].get('subnet')!r}: {exc}")
+        if str(subs[0].get("gateway", "")) != spec["gateway"]:
+            problems.append(f"gateway={subs[0].get('gateway')!r} expected {spec['gateway']!r}")
+    if net.get("ipv6_enabled"):
+        problems.append("unexpected IPv6 enabled on IPv4-only project network")
+    if problems:
+        fail(f"existing project network '{name}' diverges from R06 identity/config: " + "; ".join(problems))
+    validated_project.add(name)
+
+for name, net in networks.items():
+    if name in validated_project:
+        continue
+    subs = net.get("subnets") or []
+    for s in subs:
+        raw_sub = s.get("subnet") if isinstance(s, dict) else s
+        if not raw_sub:
+            continue
+        try:
+            net_obj = ipaddress.ip_network(str(raw_sub), strict=False)
+        except Exception as exc:
+            fail(f"invalid subnet {raw_sub!r} reported for network '{name}': {exc}")
+        for target in all_targets:
+            if net_obj.overlaps(target):
+                fail(f"Podman network '{name}' subnet {net_obj} overlaps project subnet {target}")
+
+try:
+    r = subprocess.run(["ip", "-j", "-4", "route", "show", "table", "all"], capture_output=True, text=True)
+except FileNotFoundError as exc:
+    fail(f"host IPv4 route inspection command not found: {exc}")
+if r.returncode != 0:
+    fail(f"host IPv4 route inspection failed (rc={r.returncode}): {r.stderr.strip()}")
+try:
+    routes = json.loads(r.stdout or "[]")
+except Exception as exc:
+    fail(f"invalid JSON from host IPv4 route inspection: {exc}")
+if not isinstance(routes, list):
+    fail("unexpected host IPv4 route inspection shape")
+for route in routes:
+    if not isinstance(route, dict):
+        fail("unexpected host IPv4 route entry")
+    dst = str(route.get("dst", "default"))
+    if dst == "default":
+        continue
+    try:
+        net_obj = ipaddress.ip_network(dst, strict=False)
+    except Exception as exc:
+        fail(f"invalid host route destination {dst!r}: {exc}")
+    for target in all_targets:
+        if net_obj.overlaps(target):
+            fail(f"host route {net_obj} overlaps project subnet {target}")
+
+existing = ", ".join(sorted(validated_project)) if validated_project else "none"
+print(f"NETWORK_PREFLIGHT_OK existing_project_networks={existing} target_subnets={','.join(str(x) for x in all_targets)}")
+PY
+}
 
 # Profiles: deployment (default), lab (tests only), stateless (opt-in variant
 # of deployment with ephemeral /var/lib/rspamd and Redis-backed dynamic state).

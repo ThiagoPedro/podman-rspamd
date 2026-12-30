@@ -40,9 +40,18 @@ Please include:
   default controller password is overridden and the controller does not trust
   loopback addresses (`secure_ip = "192.0.2.1"`).
 - **Network exposure.** Rspamd workers are published only on `127.0.0.1`
-  (`11332` Milter, `11333` normal/HTTP, `11334` controller). Redis (`6379`) and
-  Unbound (`5335`) are reachable only on the private bridge network
-  `podman-rspamd-net` (`10.222.0.0/24`) and are never published on the host.
+  (`11332` Milter, `11333` normal/HTTP, `11334` controller). Unbound (`5335`)
+  is reachable only on the private bridge `podman-rspamd-net`
+  (`10.222.0.0/24`). Since R06, Redis (`6379`) is reachable only on
+  the dedicated native internal bridge `podman-rspamd-redis-net`
+  (`Internal=true`, `10.222.1.0/24`, Redis `10.222.1.2`); Redis is not attached
+  to the original network, has no external default route/NAT and is never
+  published on the host. Rspamd is dual-homed to reach Unbound/DNS/egress on the
+  original network and Redis on the internal network. `Internal=true` is
+  preventive hardening (not a CVE fix) and **not absolute isolation**: a
+  privileged host/root, the rootless user/Podman socket, workloads on the
+  internal network, or Rspamd acting as a proxy/forwarder can still move
+  traffic. See [docs/NETWORK_ISOLATION.md](docs/NETWORK_ISOLATION.md).
 - **Hardening.** Rspamd and Unbound drop all capabilities (`--cap-drop ALL`),
   run with `NoNewPrivileges=true`, and Unbound uses a read-only root filesystem.
   Redis runs with `NoNewPrivileges=true`. No container is privileged and no
@@ -75,10 +84,18 @@ Please include:
   and regression testing; this repository does not auto-update.
 - **Redis licensing.** Redis 8.x is tri-licensed upstream (AGPLv3 / RSALv2 /
   SSPLv1). Confirm that your intended use complies with the applicable license.
+- **Network isolation limits (R06).** `Internal=true` blocks direct external
+  routing/NAT from the Redis network in the tested rootless Podman 5.4.2 setup;
+  it does not prevent every exfiltration path (privileged host, Podman
+  socket/rootless user, authorized workloads on the internal network, or
+  Rspamd as a proxy). Project networks are IPv4-only (`ipv6_enabled=false`).
+  Verify `10.222.1.0/24` against production host/VPN routes before deployment;
+  no firewall/VPN/host changes are made by R06.
 - **Backups.** `scripts/backup.sh` archives contain secrets and mailbox/Bayes
   state. Encrypt backups at rest and transfer them only over approved channels.
-  R05.1 covers `BACKUP_INFO.txt` and the profile marker with `MANIFEST.sha256`
-  and validates strictly before restore, but SHA-256 detects corruption/
+  R05.1/R06 keep the R05_1 backup format: `BACKUP_INFO.txt` and the profile
+  marker are covered by `MANIFEST.sha256` and validated strictly before
+  restore, but SHA-256 detects corruption/
   inconsistency when the manifest is trusted; it is not a signature/MAC or
   authenticity guarantee against deliberate tampering with both backup and
   manifest.

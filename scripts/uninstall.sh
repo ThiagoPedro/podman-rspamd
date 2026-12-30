@@ -113,14 +113,63 @@ for s in "${SECRETS[@]}"; do
   fi
 done
 
-# 5) Remove the private network only if no container is attached.
-if "${PODMAN_CMD[@]}" network exists "$NETWORK" >/dev/null 2>&1; then
-  if "${PODMAN_CMD[@]}" network rm "$NETWORK" >/dev/null 2>&1; then
-    log "Removed network: $NETWORK"
-  else
-    log "WARNING: network $NETWORK is still in use or could not be removed; inspect 'podman network inspect $NETWORK'."
+# 5) Remove each project network ONLY after proving ownership identity/config
+#    and absence of ANY attached container (including foreign ones). Any
+#    list/inspect error is reported as failure, never treated as absence; a
+#    foreign/divergent network is never removed or adopted.
+NETWORK_REMOVE_ERRORS=0
+remove_owned_network() {
+  local name="$1" names json reason clist c nets attached=()
+  if ! names="$("${PODMAN_CMD[@]}" network ls --format '{{.Name}}' 2>&1)"; then
+    log "ERROR: network list failed while checking ${name}; not removed: ${names}"
+    NETWORK_REMOVE_ERRORS=$((NETWORK_REMOVE_ERRORS + 1))
+    return 0
   fi
-fi
+  if ! grep -Fxq -- "$name" <<<"$names"; then
+    log "Network absent (nothing to remove): ${name}"
+    return 0
+  fi
+  if ! json="$("${PODMAN_CMD[@]}" network inspect "$name" 2>&1)"; then
+    log "ERROR: network inspect failed for ${name}; refusing removal: ${json}"
+    NETWORK_REMOVE_ERRORS=$((NETWORK_REMOVE_ERRORS + 1))
+    return 0
+  fi
+  if ! reason="$(R06_NET_JSON="$json" network_json_matches_expected "$name")"; then
+    log "WARNING: network ${name} does not match project identity/config; refusing to remove: ${reason}"
+    NETWORK_REMOVE_ERRORS=$((NETWORK_REMOVE_ERRORS + 1))
+    return 0
+  fi
+  if ! clist="$("${PODMAN_CMD[@]}" ps -a --format '{{.Names}}' 2>&1)"; then
+    log "ERROR: container list failed while checking users of ${name}; refusing removal: ${clist}"
+    NETWORK_REMOVE_ERRORS=$((NETWORK_REMOVE_ERRORS + 1))
+    return 0
+  fi
+  while IFS= read -r c; do
+    [[ -n "$c" ]] || continue
+    if ! nets="$("${PODMAN_CMD[@]}" inspect "$c" --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null)"; then
+      log "ERROR: could not inspect container ${c} for network ${name}; refusing removal."
+      NETWORK_REMOVE_ERRORS=$((NETWORK_REMOVE_ERRORS + 1))
+      return 0
+    fi
+    if tr ' ' '\n' <<<"$nets" | grep -Fxq -- "$name"; then
+      attached+=("$c")
+    fi
+  done <<<"$clist"
+  if ((${#attached[@]})); then
+    log "WARNING: network ${name} still has attached container(s): ${attached[*]}; refusing to remove."
+    NETWORK_REMOVE_ERRORS=$((NETWORK_REMOVE_ERRORS + 1))
+    return 0
+  fi
+  if "${PODMAN_CMD[@]}" network rm "$name" >/dev/null 2>&1; then
+    log "Removed network: ${name}"
+  else
+    log "ERROR: failed to remove network ${name}; inspect 'podman network inspect ${name}'."
+    NETWORK_REMOVE_ERRORS=$((NETWORK_REMOVE_ERRORS + 1))
+  fi
+}
+for net in "${NETWORKS[@]}"; do
+  remove_owned_network "$net"
+done
 
 # 6) Optional purge of named data volumes and the state directory.
 if [[ "$PURGE" == "1" ]]; then
@@ -142,6 +191,10 @@ else
   log "Retained state directory (sanitized config + local secrets): $PODMAN_RSPAMD_HOME"
 fi
 
+if [[ "$NETWORK_REMOVE_ERRORS" -ne 0 ]]; then
+  log "Uninstall finished with ${NETWORK_REMOVE_ERRORS} network removal error(s)/refusal(s); affected network(s) were left untouched."
+  exit 1
+fi
 log "Uninstall complete (containers/Quadlets/secrets/network removed)."
 log "Images retained (not pruned). Optional manual removal when unused:"
 log "  podman rmi ${PODMAN_RSPAMD_IMAGE_TAG}      # derived project image (pinned by digest in the lock)"

@@ -3,7 +3,8 @@
 #
 # Uses ONLY disposable, isolated resources:
 #   - dedicated Podman storage (--root/--runroot/--storage-driver overlay)
-#   - dedicated bridge network podman-rspamd-net (10.222.0.0/24) inside that storage
+#   - dedicated bridge network podman-rspamd-net (10.222.0.0/24) and R06
+#     internal network podman-rspamd-redis-net (10.222.1.0/24) inside that storage
 #   - loopback test ports 127.0.0.1:28132-28134
 #   - temporary state/config/secrets/backups under ~/.cache (removed by exact path)
 # The user's default Podman storage (images, containers, volumes, networks,
@@ -106,7 +107,7 @@ cleanup() {
   for c in "${CONTAINERS[@]}"; do
     "${P[@]}" rm -f -t 0 "$c" >/dev/null 2>&1 || true
   done
-  "${P[@]}" network rm "$NETWORK" >/dev/null 2>&1 || true
+  "${P[@]}" network rm "$REDIS_NETWORK" "$NETWORK" >/dev/null 2>&1 || true
   # Reset ONLY the transient systemd-run units created for this test's healthchecks
   # (custom --root/--runroot healthcheck timers are unsupported by Podman 5.4.2).
   if [[ -f "${WORK}/container-ids" ]]; then
@@ -155,7 +156,7 @@ start_unbound() {
 }
 
 start_redis() {
-  "${P[@]}" run -d --name podman-rspamd-redis --network "$NETWORK" --ip 10.222.0.3 \
+  "${P[@]}" run -d --name podman-rspamd-redis --network "${REDIS_NETWORK}:ip=${REDIS_NETWORK_REDIS_IP}" \
     --network-alias podman-rspamd-redis \
     --security-opt no-new-privileges \
     --secret podman-rspamd-redis-server-auth \
@@ -170,7 +171,8 @@ start_redis() {
 }
 
 start_rspamd() {
-  "${P[@]}" run -d --name podman-rspamd-rspamd --network "$NETWORK" --ip 10.222.0.4 \
+  "${P[@]}" run -d --name podman-rspamd-rspamd --network "${NETWORK}:ip=10.222.0.4" \
+    --network "${REDIS_NETWORK}:ip=${REDIS_NETWORK_RSPAMD_IP}" \
     --network-alias podman-rspamd-rspamd \
     -p 127.0.0.1:28132:11332 -p 127.0.0.1:28133:11333 -p 127.0.0.1:28134:11334 \
     --security-opt no-new-privileges --cap-drop ALL \
@@ -335,8 +337,14 @@ expect_contains "redis server secret present in isolated storage" "podman-rspamd
 expect_contains "redis client secret present in isolated storage" "podman-rspamd-redis-client-auth" "$secrets_iso"
 
 "${P[@]}" network create --label "$secret_label_project" --label "$secret_label_revision" \
-  --subnet 10.222.0.0/24 --gateway 10.222.0.1 "$NETWORK" >/dev/null; net_rc=$?
+  --subnet "$NETWORK_SUBNET" --gateway "$NETWORK_GATEWAY" "$NETWORK" >/dev/null; net_rc=$?
 expect_eq "create private bridge network 10.222.0.0/24 in isolated storage" 0 "$net_rc"
+"${P[@]}" network create --label "$secret_label_project" --label "$secret_label_revision" \
+  --internal --subnet "$REDIS_NETWORK_SUBNET" --gateway "$REDIS_NETWORK_GATEWAY" "$REDIS_NETWORK" >/dev/null; rnet_rc=$?
+expect_eq "create internal Redis bridge network 10.222.1.0/24 in isolated storage" 0 "$rnet_rc"
+redis_net_json="$("${P[@]}" network inspect "$REDIS_NETWORK" 2>&1)"
+expect_contains "isolated Redis network is internal" '"internal": true' "$redis_net_json"
+expect_contains "isolated Redis network subnet is 10.222.1.0/24" '"subnet": "10.222.1.0/24"' "$redis_net_json"
 "${P[@]}" volume create --label "$secret_label_project" --label "$secret_label_revision" podman-rspamd-rspamd-data >/dev/null
 "${P[@]}" volume create --label "$secret_label_project" --label "$secret_label_revision" podman-rspamd-redis-data >/dev/null
 
@@ -375,7 +383,20 @@ for spec in "rspamd:false" "redis:false" "unbound:true"; do
   expect_contains "${cname}: CapAdd empty" "capadd=[]" "$cinfo"
   expect_contains "${cname}: no-new-privileges" "no-new-privileges" "$cinfo"
   expect_not_contains "${cname}: not using host network" "netmode=host" "$cinfo"
-  expect_contains "${cname}: attached to private ${NETWORK}" "$NETWORK" "$cnetworks"
+  case "$c" in
+    rspamd)
+      expect_contains "${cname}: attached to original network ${NETWORK}" "$NETWORK" "$cnetworks"
+      expect_contains "${cname}: attached to internal Redis network ${REDIS_NETWORK}" "$REDIS_NETWORK" "$cnetworks"
+      ;;
+    redis)
+      expect_contains "${cname}: attached to internal Redis network ${REDIS_NETWORK}" "$REDIS_NETWORK" "$cnetworks"
+      expect_not_contains "${cname}: not attached to original network ${NETWORK}" "$NETWORK" "$cnetworks"
+      ;;
+    unbound)
+      expect_contains "${cname}: attached to original network ${NETWORK}" "$NETWORK" "$cnetworks"
+      expect_not_contains "${cname}: not attached to internal Redis network ${REDIS_NETWORK}" "$REDIS_NETWORK" "$cnetworks"
+      ;;
+  esac
 done
 capdrop_rspamd="$("${P[@]}" inspect podman-rspamd-rspamd --format '{{len .HostConfig.CapDrop}}')"
 if [[ "$capdrop_rspamd" -ge 10 ]]; then ok "Rspamd CapDrop expanded to ${capdrop_rspamd} capabilities (--cap-drop ALL)"; else bad "Rspamd CapDrop list unexpectedly small (${capdrop_rspamd})"; fi
@@ -422,7 +443,7 @@ expect_not_contains "sanitized config output contains no PBKDF2 hash" '$2$' "$sa
 section "7. Redis communication"
 #----------------------------------------------------------------------------
 getent_redis="$("${P[@]}" exec podman-rspamd-rspamd getent hosts podman-rspamd-redis 2>&1)"
-expect_contains "Rspamd resolves podman-rspamd-redis to 10.222.0.3" "10.222.0.3" "$getent_redis"
+expect_contains "Rspamd resolves podman-rspamd-redis to 10.222.1.2" "10.222.1.2" "$getent_redis"
 getent_unbound="$("${P[@]}" exec podman-rspamd-rspamd getent hosts podman-rspamd-unbound 2>&1)"
 expect_contains "Rspamd resolves podman-rspamd-unbound to 10.222.0.2" "10.222.0.2" "$getent_unbound"
 probe0="$(PODMAN_CMD="$PC_STR" bash "${TESTS_DIR}/redis_probe.sh" 2>&1)"; probe0_rc=$?
@@ -627,6 +648,7 @@ expect_eq "default rootless netns routes unchanged" "$default_routes_before" "$d
 expect_not_contains "no podman-rspamd container leaked into default storage" "podman-rspamd-" "$default_containers_after"
 expect_not_contains "no podman-rspamd image leaked into default storage" "localhost/podman-rspamd" "$default_images_after"
 expect_not_contains "no podman-rspamd network leaked into default storage" "podman-rspamd-net" "$default_networks_after"
+expect_not_contains "no podman-rspamd internal Redis network leaked into default storage" "podman-rspamd-redis-net" "$default_networks_after"
 expect_not_contains "no podman-rspamd volume leaked into default storage" "podman-rspamd-" "$default_volumes_after"
 expect_not_contains "no podman-rspamd secret leaked into default storage" "podman-rspamd-" "$default_secrets_after"
 

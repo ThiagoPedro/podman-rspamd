@@ -145,7 +145,7 @@
   <!-- Redis -->
   <rect class="svc" x="500" y="430" width="250" height="145" rx="10"/>
   <text class="t box-title" x="516" y="456">podman-rspamd-redis</text>
-  <text class="t box-text" x="516" y="475">10.222.0.3:6379 (internal only)</text>
+  <text class="t box-text" x="516" y="475">10.222.1.2:6379 (internal Redis net only)</text>
   <text class="t small" x="516" y="494">official redis 8.12.2 · Debian trixie</text>
   <text class="t small" x="516" y="511">sha256:2b35f3c1… · requirepass secret</text>
   <text class="t small" x="516" y="528">protected-mode yes · bind private net</text>
@@ -176,7 +176,7 @@
 
   <!-- Quadlet bar -->
   <rect class="quad" x="250" y="746" width="890" height="46" rx="8"/>
-  <text class="t box-text" x="266" y="766">Quadlet units (6) → systemd --user: podman-rspamd-{rspamd,redis,unbound}.service · network · 2 volumes</text>
+  <text class="t box-text" x="266" y="766">Quadlet units (7) → systemd --user: podman-rspamd-{rspamd,redis,unbound}.service · network · 2 volumes</text>
   <text class="t small" x="266" y="783">Pull=never · digest pins · Wants= Redis/Unbound · DefaultDependencies=false · named volumes survive stop</text>
 
   <!-- Flow arrows and badges -->
@@ -229,7 +229,7 @@
   <text class="flowtext" x="680" y="862"><tspan font-weight="700">2 · DNS / DNSSEC / RBL:</tspan> Rspamd scoring lookups → Unbound 10.222.0.2:5335 → recursive root/TLD queries + RBL test points via NAT UDP/TCP 53.</text>
   <text class="flowtext" x="680" y="880">No forward-zone; access-control allows only 10.222.0.0/24; DNSSEC valid AD=1, bogus SERVFAIL, rbl_dns_checks 14/14.</text>
 
-  <text class="flowtext" x="36" y="904"><tspan font-weight="700">3 · Redis (Bayes/state):</tspan> Rspamd → podman-rspamd-redis:6379 with client secret password; Redis requirepass from server secret; AOF/RDB in /data volume.</text>
+  <text class="flowtext" x="36" y="904"><tspan font-weight="700">3 - Redis (Bayes/state):</tspan> Rspamd (internal net 10.222.1.3) to podman-rspamd-redis:6379 at 10.222.1.2 with client secret password; Redis requirepass from server secret; AOF/RDB in /data volume; Redis network is Internal=true with no external route.</text>
   <text class="flowtext" x="36" y="922"><tspan font-weight="700">4 · Rspamd data:</tspan> /var/lib/rspamd persisted in named volume podman-rspamd-rspamd-data (11333:11333, 0750), preserved across container recreation.</text>
   <text class="flowtext" x="680" y="904"><tspan font-weight="700">5 · Secrets:</tspan> generated locally (0700/0600) and mounted ro at /run/secrets; controller hash via rspamadm pw; includes try=false.</text>
   <text class="flowtext" x="680" y="922"><tspan font-weight="700">6 · Config/health scripts:</tspan> read-only bind mounts from ~/podman-rspamd/config; install.sh refreshes templates on each run.</text>

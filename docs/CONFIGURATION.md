@@ -7,7 +7,7 @@
 | 11332 | `podman-rspamd-rspamd` (proxy worker) | `127.0.0.1` only | Milter v6 for MTA integration (plain HTTP is refused) |
 | 11333 | `podman-rspamd-rspamd` (normal worker) | `127.0.0.1` only | HTTP scan API (`/checkv2`) |
 | 11334 | `podman-rspamd-rspamd` (controller worker) | `127.0.0.1` only | HTTP controller/UI/API; `/ping` unauthenticated, `/ready`/`/stat`/learn endpoints authenticated |
-| 6379 | `podman-rspamd-redis` | private network `10.222.0.3` only | Redis protocol with `requirepass`; never published on the host |
+| 6379 | `podman-rspamd-redis` | internal network `podman-rspamd-redis-net` (`10.222.1.2`, `Internal=true`) only | Redis protocol with `requirepass`; never published on the host; no external default route (R06) |
 | 5335 | `podman-rspamd-unbound` | private network `10.222.0.2` only | DNS over TCP/UDP, recursive + DNSSEC; never published on the host |
 
 Outbound: Unbound reaches Internet root/authoritative DNS servers on UDP/TCP 53
@@ -57,7 +57,11 @@ Key values:
   (so loopback requests still need the password) and
   `allow_file_and_shm_inputs = false`.
 - **Redis client:** `redis.conf` points to `podman-rspamd-redis:6379` and
-  includes `podman-rspamd-redis-client-auth` with `try=false`.
+  includes `podman-rspamd-redis-client-auth` with `try=false`. R06 keeps this
+  name unchanged: Rspamd resolves the alias on the internal network
+  `podman-rspamd-redis-net` to `10.222.1.2`; no Redis IP is hard-coded in
+  Rspamd configuration. Rspamd's DNS still points to Unbound `10.222.0.2:5335`
+  on the original network `10.222.0.0/24`.
 - **Bayes:** `deployment/classifier-bayes.conf` uses `backend = "redis"`,
   `min_learns = 200`, `min_tokens = 11`, `new_schema = true`. The `lab/` file
   lowers `min_learns` to `1` for synthetic tests.
@@ -101,6 +105,16 @@ Key values:
   `rspamadm pw` default (and Lupa `pbkdf`) uses Catena `$2$`; PBKDF2-blake2b
   `$1$` is available with `--type pbkdf2`. Never apply `pbkdf` to the Redis
   connection password.
+- **R06 network isolation:** Redis joins only
+  `podman-rspamd-redis-net` (`Internal=true`, `10.222.1.0/24`, Redis
+  `10.222.1.2`); Rspamd joins `podman-rspamd-net` (`10.222.0.4`) and the
+  internal network (`10.222.1.3`); Unbound stays only on `podman-rspamd-net`
+  (`10.222.0.2`). Static IPs are set per network in Quadlet
+  (`Network=...network:ip=...`) because Podman 5.4.2 rejects global `IP=` across
+  multiple networks; network order keeps Rspamd default route via
+  `10.222.0.1`. `Internal=true` is not absolute isolation; see
+  [NETWORK_ISOLATION.md](NETWORK_ISOLATION.md). Images/locks, Redis auth and
+  backup format are unchanged.
 - **Unbound:** `config/unbound/unbound.conf` is locked into the image
   (recursive, DNSSEC validator, access-control only `10.222.0.0/24`). It cannot
   be changed at runtime through the Quadlet; any change requires a reviewed
@@ -151,6 +165,7 @@ password.
 | `PODMAN_RSPAMD_MILTER_HOST` / `PODMAN_RSPAMD_MILTER_PORT` | `127.0.0.1` / `11332` | `http_checks.py`, `milter_probe.py` | Milter endpoint (tests use port `28132`) |
 | `PODMAN_RSPAMD_CONTROLLER_PW_FILE` | `~/podman-rspamd/secrets/controller-password` | `http_checks.py`, `rspamd-readiness.py` | Controller password file (0600); value is never printed or passed in argv |
 | `PODMAN_RSPAMD_DNS_SERVER` / `PODMAN_RSPAMD_DNS_PORT` | `10.222.0.2` / `5335` | `dns-probe.py`, `rbl_dns_checks.py` | DNS resolver queried from the rootless network namespace |
+| `R06_EGRESS_TARGET_IP` / `R06_EGRESS_TARGET_PORT` | `1.1.1.1` / `443` | `tests/redis_isolation_probe.sh` | Neutral authorized IPv4 TCP reachability control: must succeed from host/Rspamd (positive control) and fail by unreachable route from Redis; not a spam/abuse service |
 
 ## Secrets and rotation
 

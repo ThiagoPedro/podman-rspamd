@@ -13,8 +13,10 @@ dynconf-dump-actions, dynconf-dump-scores, wait-scan-score WANT [SECONDS]
 """
 from __future__ import annotations
 
+import email.utils
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -54,6 +56,21 @@ def auth_headers() -> dict:
 
 def scan(name: str):
     data = (FIX / name).read_bytes()
+    # The synthetic benign fixture has a fixed header date; Rspamd adds
+    # DATE_IN_PAST (+1.0) once the wall clock is >48 h past it, making the
+    # fixed expected baseline score (1.2) drift with test date. Refresh only
+    # that Date header in memory at send time; the repository fixture and all
+    # assertions stay unchanged. (R06 test stability fix, not a product change.)
+    if name == "benign.eml":
+        text = data.decode("utf-8")
+        text = re.sub(
+            r"^Date: .*$",
+            "Date: " + email.utils.formatdate(None, localtime=False, usegmt=True),
+            text,
+            count=1,
+            flags=re.M,
+        )
+        data = text.encode("utf-8")
     st, body = req(NORMAL + "/checkv2", data=data, headers={"Content-Type": "message/rfc822"}, timeout=25)
     action = "?"; score = "?"; symbols = []
     if st == 200:

@@ -10,12 +10,13 @@ generator).
 | File | Resource / generated unit | Key points |
 | --- | --- | --- |
 | `podman-rspamd-net.network` | network `podman-rspamd-net` / `podman-rspamd-net-network.service` | private bridge `10.222.0.0/24`, gateway `10.222.0.1`, project/revision labels, internal DNS |
+| `podman-rspamd-redis-net.network` | network `podman-rspamd-redis-net` / `podman-rspamd-redis-net-network.service` | **R06:** internal bridge (`Internal=true`) `10.222.1.0/24`, gateway `10.222.1.1`, project/revision labels, internal DNS; only Rspamd + Redis attach; no external default route |
 | `podman-rspamd-rspamd-data.volume` | volume `podman-rspamd-rspamd-data` / `podman-rspamd-rspamd-data-volume.service` | `deployment`/`lab` only: mounted at `/var/lib/rspamd`; not installed by `stateless` |
 | `podman-rspamd-redis-data.volume` | volume `podman-rspamd-redis-data` / `podman-rspamd-redis-data-volume.service` | mounted at `/data` (AOF + RDB) |
-| `podman-rspamd-unbound.container` | container `podman-rspamd-unbound` / `podman-rspamd-unbound.service` | locked Unbound digest `sha256:62125614…`, `IP=10.222.0.2`, `ReadOnly=true`, `DropCapability=ALL`, `NoNewPrivileges=true`, no published ports, recursive resolver |
-| `podman-rspamd-redis.container` | container `podman-rspamd-redis` / `podman-rspamd-redis.service` | official Redis digest `sha256:2b35f3c1…`, `IP=10.222.0.3`, `NoNewPrivileges=true`, secret `requirepass` config file, `/data` volume, authenticated PING healthcheck, no published ports |
-| `podman-rspamd-rspamd.container` | container `podman-rspamd-rspamd` / `podman-rspamd-rspamd.service` | `deployment`/`lab`: derived `localhost/podman-rspamd@sha256:7699a5bb…`, `IP=10.222.0.4`, `127.0.0.1:11332-11334`, `NoNewPrivileges=true`, `DropCapability=ALL`, read-only `local.d`, two secrets, liveness `/ping` healthcheck, `Wants=` Redis/Unbound, named `rspamd-data` volume |
-| `podman-rspamd-rspamd-stateless.container` | installed by `scripts/install.sh` as `podman-rspamd-rspamd.container` when `PODMAN_RSPAMD_PROFILE=stateless` (same service/container name) | same image/ports/secrets/hardening without named volume: `PodmanArgs=--mount type=tmpfs,destination=/var/lib/rspamd,tmpfs-size=67108864,tmpfs-mode=0750,chown=true` (native Podman tmpfs owned by `11333:11333`) |
+| `podman-rspamd-unbound.container` | container `podman-rspamd-unbound` / `podman-rspamd-unbound.service` | locked Unbound digest `sha256:62125614…`, `IP=10.222.0.2`, `ReadOnly=true`, `DropCapability=ALL`, `NoNewPrivileges=true`, only `podman-rspamd-net` (`Network=podman-rspamd-net.network`, `IP=10.222.0.2`), no published ports, recursive resolver |
+| `podman-rspamd-redis.container` | container `podman-rspamd-redis` / `podman-rspamd-redis.service` | official Redis digest `sha256:2b35f3c1...`, **R06:** `Network=podman-rspamd-redis-net.network:ip=10.222.1.2`, alias `podman-rspamd-redis`, only internal network, `NoNewPrivileges=true`, secret `requirepass` config file, `/data` volume, authenticated PING healthcheck, no published ports |
+| `podman-rspamd-rspamd.container` | container `podman-rspamd-rspamd` / `podman-rspamd-rspamd.service` | `deployment`/`lab`: derived `localhost/podman-rspamd@sha256:7699a5bb...`, **R06 dual-homed:** `Network=podman-rspamd-net.network:ip=10.222.0.4` then `Network=podman-rspamd-redis-net.network:ip=10.222.1.3` (no global `IP=`), `127.0.0.1:11332-11334`, `NoNewPrivileges=true`, `DropCapability=ALL`, read-only `local.d`, two secrets, liveness `/ping` healthcheck, `Wants=` Redis/Unbound, named `rspamd-data` volume |
+| `podman-rspamd-rspamd-stateless.container` | installed by `scripts/install.sh` as `podman-rspamd-rspamd.container` when `PODMAN_RSPAMD_PROFILE=stateless` (same service/container name) | same image/ports/secrets/hardening/networks as deployment (dual-homed per-network IPs `10.222.0.4` + `10.222.1.3`) without named volume: `PodmanArgs=--mount type=tmpfs,destination=/var/lib/rspamd,tmpfs-size=67108864,tmpfs-mode=0750,chown=true` (native Podman tmpfs owned by `11333:11333`) |
 
 ## Design decisions
 
@@ -41,7 +42,7 @@ generator).
   would leave `/var/lib/rspamd` root-owned); the Redis volume remains named and
   persistent.
 - **Loopback only:** only Rspamd worker ports are published, on `127.0.0.1`;
-  Redis and Unbound are private to `podman-rspamd-net`.
+- **Two networks (R06):** `podman-rspamd-net` (`10.222.0.0/24`, egress/DNS) carries Unbound and Rspamd; `podman-rspamd-redis-net` (`Internal=true`, `10.222.1.0/24`) carries only Rspamd (`10.222.1.3`) and Redis (`10.222.1.2`). Redis and Unbound publish no host port; Rspamd publishes only `127.0.0.1:11332-11334`.
 - **No unsafe options:** no `--privileged`, no host networking, no wildcard
   publish, no `chmod 777`, no recursive ownership changes.
 

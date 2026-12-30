@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1220 900" width="1220" height="900" role="img" aria-labelledby="title desc">
   <title id="title">podman-rspamd — global architecture</title>
-  <desc id="desc">Global view of the rootless Podman deployment: external MTA, administrator and Internet DNS, loopback published ports, private bridge network with Rspamd, Redis and Unbound containers, named volumes, Podman secrets, configuration mounts and Quadlet units.</desc>
+  <desc id="desc">Global view of the rootless Podman deployment: external MTA, administrator and Internet DNS, loopback published ports, original bridge network with Rspamd and Unbound plus internal Redis network with Rspamd and Redis (R06), named volumes, Podman secrets, configuration mounts and Quadlet units.</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
       <path d="M0,0 L0,6 L9,3 z" fill="#1f2937"/>
@@ -102,7 +102,7 @@
   <rect class="quad" x="270" y="710" width="910" height="140" rx="10"/>
   <text class="t box-title" x="286" y="735">Quadlet sources → systemd --user units (6)</text>
   <text class="t box-text" x="286" y="757">podman-rspamd-rspamd.service · podman-rspamd-redis.service · podman-rspamd-unbound.service</text>
-  <text class="t box-text" x="286" y="776">podman-rspamd-net-network.service · podman-rspamd-rspamd-data-volume.service · podman-rspamd-redis-data-volume.service</text>
+  <text class="t box-text" x="286" y="776">podman-rspamd-net-network.service - podman-rspamd-redis-net-network.service - named volume services</text>
   <text class="t box-text" x="286" y="798">Pull=never · images pinned by @sha256 digest · DefaultDependencies=false · Restart=on-failure · HealthOnFailure=kill · Wants= (not Requires=) for Redis/Unbound</text>
   <text class="t small" x="286" y="819">Liveness: Rspamd /ping · Redis authenticated PING · Unbound TCP 5335.   Readiness: host probe authenticated /ready (401/401/200 verified).</text>
   <text class="t small" x="286" y="836">Unbound: read-only rootfs, cap-drop ALL.   Rspamd: cap-drop ALL, local.d/healthcheck ro.   All: no-new-privileges, private network.</text>
@@ -130,7 +130,7 @@
   <!-- Redis -->
   <rect class="svc" x="530" y="442" width="255" height="140" rx="10"/>
   <text class="t box-title" x="546" y="468">podman-rspamd-redis</text>
-  <text class="t box-text" x="546" y="488">10.222.0.3:6379 (internal)</text>
+  <text class="t box-text" x="546" y="488">10.222.1.2:6379 (internal Redis net only)</text>
   <text class="t box-text" x="546" y="506">official redis 8.12.2 (Debian)</text>
   <text class="t small" x="546" y="524">sha256:2b35f3c1… · requirepass via secret</text>
   <text class="t small" x="546" y="541">protected-mode yes · no published port</text>

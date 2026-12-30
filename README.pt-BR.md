@@ -11,16 +11,19 @@ Construa, instale e distribua o **Rspamd 4.3.5** com **Redis 8.12.2** e
 Debian — sem Docker Engine, sem Docker Compose, sem Podman Compose, sem Alpine
 e sem containers privilegiados.
 
-> **Estado do projeto:** revisão do repositório `R05.1` (correções de segurança
-> operacional C1-C4 e perfil opt-in `stateless`); a release da imagem permanece
-> `4.3.5-r04`, com os mesmos digests e locks fixados em `images/`. Os resultados
-> de runtime documentados aqui foram validados com a bateria isolada
-> (`tests/isolated_e2e.sh`, 179 verificações), a bateria do perfil deployment
+> **Estado do projeto:** revisão do repositório `R06` (isolamento de rede do
+> Redis), homologada em 2026-12-30; a release da imagem OCI permanece
+> `4.3.5-r04`, com os mesmos digests e locks fixados em `images/`. R06 é
+> hardening preventivo (não correção de CVE): o Redis entra
+> somente na bridge interna nativa `podman-rspamd-redis-net` (`Internal=true`,
+> `10.222.1.0/24`), enquanto o Rspamd fica com duas redes e mantém DNS/saída. Os
+> resultados de runtime documentados aqui foram validados com a bateria isolada
+> (`tests/isolated_e2e.sh`), a bateria do perfil deployment
 > (`tests/deployment_profile_e2e.sh`), o teste standalone
 > (`tests/standalone_smoke.sh`) e o E2E stateless com usuário descartável
-> (`tests/stateless_e2e.sh`, 185 verificações) em Debian 13 / Podman 5.4.2 /
-> Buildah 1.39.3. O perfil padrão permanece `deployment`. Nenhuma imagem ou
-> pacote foi publicado em registry ou release.
+> (`tests/stateless_e2e.sh`) em Debian 13 / Podman 5.4.2 / Buildah 1.39.3. O
+> perfil padrão permanece `deployment`. Nenhuma imagem ou pacote foi publicado
+> em registry ou release.
 
 ## Índice
 
@@ -78,15 +81,25 @@ executar o antispam Rspamd em um único host Linux:
   normal/HTTP `11333`, controller `11334`. Publicado somente em
   `127.0.0.1:11332-11334`. Executa como UID/GID `11333`, sem capabilities e com
   `no-new-privileges`.
-- **Redis** (`podman-rspamd-redis`, `10.222.0.3`): estado de Bayes/histórico/
-  greylist; `requirepass` via Podman secret, `protected-mode yes`, sem porta no
-  host, AOF/RDB no volume nomeado `podman-rspamd-redis-data` (`/data`).
+- **Redis** (`podman-rspamd-redis`, `10.222.1.2`, R06): estado de Bayes/
+  histórico/greylist; `requirepass` via Podman secret, `protected-mode yes`, sem
+  porta no host, AOF/RDB no volume nomeado `podman-rspamd-redis-data` (`/data`).
+  Conectado **somente** à bridge interna `podman-rspamd-redis-net`
+  (`Internal=true`, `10.222.1.0/24`), sem rota padrão externa/NAT.
 - **Unbound** (`podman-rspamd-unbound`, `10.222.0.2`): resolvedor recursivo com
   validação DNSSEC, construído com pacotes Debian; sem forwarders públicos,
   rootfs somente leitura, todas as capabilities removidas, sem porta no host,
   acesso restrito a `10.222.0.0/24`.
-- **Rede privada** `podman-rspamd-net` (`10.222.0.0/24`, gateway `10.222.0.1`)
-  com DNS interno; Redis e Unbound são alcançáveis apenas por essa rede.
+- **Duas redes privadas (R06):** a original `podman-rspamd-net`
+  (`10.222.0.0/24`, gateway `10.222.0.1`) mantém Unbound e Rspamd e fornece
+  saída/rota padrão e DNS interno ao Rspamd; a interna dedicada
+  `podman-rspamd-redis-net` (`10.222.1.0/24`, gateway `10.222.1.1`,
+  `Internal=true`) liga somente Rspamd (`10.222.1.3`) e Redis (`10.222.1.2`).
+  Unbound é alcançável só na rede original; Redis só na rede interna. Veja
+  [docs/NETWORK_ISOLATION.md](docs/NETWORK_ISOLATION.md) para topologia,
+  detecção de colisões, migração/rollback e a limitação de que `Internal=true`
+  não é isolamento absoluto contra host privilegiado, workloads autorizados ou
+  Rspamd atuando como proxy.
 - **Persistência:** `deployment`/`lab` usam volumes nomeados
   `podman-rspamd-rspamd-data` (`/var/lib/rspamd`) e
   `podman-rspamd-redis-data` (`/data`). O perfil opcional **`stateless`**
@@ -403,7 +416,7 @@ journalctl --user -u podman-rspamd-rspamd.service -n 100 --no-pager
 | `11332/tcp` | worker proxy do Rspamd | Milter v6 (Sendmail) para integração com MTA | Somente `127.0.0.1` |
 | `11333/tcp` | worker normal do Rspamd | API HTTP de scan (`/checkv2`) | Somente `127.0.0.1` |
 | `11334/tcp` | controller do Rspamd | HTTP controller/UI/API (`/ping` aberto; `/ready`, `/stat`, learn autenticados) | Somente `127.0.0.1` |
-| `6379/tcp` | Redis | Protocolo Redis com `requirepass` | Somente rede privada `10.222.0.3` |
+| `6379/tcp` | Redis | Protocolo Redis com `requirepass` | Somente rede interna `podman-rspamd-redis-net` (`10.222.1.2`); nunca publicada |
 | `5335/tcp+udp` | Unbound | DNS recursivo + DNSSEC | Somente rede privada `10.222.0.2` |
 | `53/tcp+udp` (saída) | Unbound → Internet | DNS raiz/autoritativo e consultas RBL | Saída via NAT do Podman |
 
@@ -636,10 +649,16 @@ PODMAN_RSPAMD_ALLOW_HOME_QUADLET_TEST=1 bash tests/stateless_e2e.sh
 # C1 preflight fail-closed/cleanup por ownership + C2/C3 perfil/marcador/backup/restore
 bash tests/stateless_preflight_tests.sh
 bash tests/profile_backup_tests.sh
+bash tests/r06_network_tests.sh
+
+# Sonda R06 somente leitura de um stack em execução (rede interna/rotas/
+# ausência de saída externa/alias e autenticação do Redis/persistência AOF)
+bash tests/redis_isolation_probe.sh
 ```
 
-As baterias isoladas usam storage Podman próprio (`--root/--runroot`), rede
-`podman-rspamd-net` (`10.222.0.0/24`), estado temporário e portas de loopback
+As baterias isoladas usam storage Podman próprio (`--root/--runroot`), redes
+`podman-rspamd-net` (`10.222.0.0/24`) e interna `podman-rspamd-redis-net`
+(`10.222.1.0/24`), estado temporário e portas de loopback
 `28132-28134`, e fotografam o storage padrão antes/depois. Cobrem build +
 verificação do lock, base Debian, Rspamd 4.3.5, metadados OCI e identidade de
 camadas/runtime com a base oficial, execução rootless, privilégios e
@@ -699,6 +718,17 @@ Runbooks detalhados: [docs/OPERATIONS.md](docs/OPERATIONS.md).
   testes completos.
 - Testes DNS/RBL dependem de DNS externo e test points públicos; redes
   restritas podem exigir arranjo dedicado de DNS/RBL em produção.
+- **Limites do isolamento de rede do Redis (R06):** `Internal=true` remove a
+  rota/NAT externa da rede do Redis, mas **não é isolamento absoluto**; host
+  privilegiado, o usuário rootless/socket Podman, workload autorizado na rede
+  interna ou Rspamd atuando como proxy/forwarder (o Rspamd fica intencionalmente
+  com duas redes para DNS/saída) ainda podem mover tráfego. R06 é hardening
+  preventivo sem alegação de CVE, mantém imagens/locks inalterados e exige
+  verificar `10.222.1.0/24` contra rotas de host/VPN em produção antes do
+  deploy (não assuma que a subnet do laboratório está livre em produção).
+  Migração e rollback usam a sequência parada/backup/uninstall(sem purge)/
+  install; não há promessa de migração a quente. Veja
+  [docs/NETWORK_ISOLATION.md](docs/NETWORK_ISOLATION.md).
 - **Limitações do `stateless` (R05.1):** `/var/lib/rspamd` é tmpfs
   efêmero de 64 MiB, então gráficos RRD/estatísticas e caches locais
   `.map`/compilados zeram na recriação do container (reconstruídos ao iniciar;
@@ -751,8 +781,9 @@ Runbooks detalhados: [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Documentação
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — topologia, unidades, modelo de saúde, fluxos e diagramas
-- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) — perfis, portas, variáveis de ambiente, segredos e rotação
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - topologia, unidades, modelo de saúde, fluxos e diagramas
+- [docs/NETWORK_ISOLATION.md](docs/NETWORK_ISOLATION.md) - R06: rede interna do Redis, decisão de subnet, preflight fail-closed, migração/rollback e limitações
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md) - perfis, portas, variáveis de ambiente, segredos e rotação
 - [docs/IMAGES.md](docs/IMAGES.md) — identidades de imagem, oficial × derivada, locks, reprodutibilidade e política de atualização
 - [docs/OCI_DISTRIBUTION.md](docs/OCI_DISTRIBUTION.md) — exportação/importação, validação, regras fail-closed e publicação manual futura
 - [docs/OPERATIONS.md](docs/OPERATIONS.md) — instalação, ciclo de vida, backup/restauração, atualização, desinstalação e troubleshooting

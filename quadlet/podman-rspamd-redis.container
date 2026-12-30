@@ -1,8 +1,10 @@
 # Redis 8.12.2 (official Debian trixie image, pinned by digest).
-# Private network only; authentication via Podman secret; persistence in the
-# named volume podman-rspamd-redis-data (/data, AOF + periodic RDB).
+# R06: attached ONLY to the internal bridge network podman-rspamd-redis-net
+# (Internal=true, no external default route/NAT); authentication via Podman
+# secret; persistence in the named volume podman-rspamd-redis-data (/data, AOF
+# + periodic RDB).
 [Unit]
-Description=podman-rspamd Redis 8.12.2 (private network 10.222.0.3:6379)
+Description=podman-rspamd Redis 8.12.2 (internal Redis network 10.222.1.2:6379)
 Documentation=https://redis.io/docs/latest/
 Documentation=https://github.com/ThiagoPedro/podman-rspamd/blob/main/docs/IMAGES.md
 
@@ -10,8 +12,7 @@ Documentation=https://github.com/ThiagoPedro/podman-rspamd/blob/main/docs/IMAGES
 ContainerName=podman-rspamd-redis
 Image=docker.io/library/redis@sha256:2b35f3c18edf60c6c7ba74d3f1515c2bd975b1b7b67222d6f248f63bb123da7a
 Pull=never
-Network=podman-rspamd-net.network
-IP=10.222.0.3
+Network=podman-rspamd-redis-net.network:ip=10.222.1.2
 NetworkAlias=podman-rspamd-redis
 # The secret is a Redis config fragment with "requirepass <random>", mounted
 # read-only at /run/secrets/podman-rspamd-redis-server-auth (0444).

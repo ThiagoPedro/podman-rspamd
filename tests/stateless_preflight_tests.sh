@@ -309,6 +309,14 @@ if [[ "${1:-}" == "passwd" ]]; then
 fi
 exec /usr/bin/getent "$@"
 SH
+cat > "$STUB_BIN/ip" <<'SH'
+#!/usr/bin/env bash
+STUB_DIR="${STUB_DIR:?}"
+printf 'ip %s\n' "$*" >> "$STUB_DIR/calls.log"
+if [[ "${STUB_IP_FAIL:-0}" == "1" ]]; then echo "simulated ip route failure" >&2; exit 1; fi
+if [[ -n "${STUB_IP_OUTPUT:-}" ]]; then printf '%s\n' "$STUB_IP_OUTPUT"; else echo '[]'; fi
+exit 0
+SH
 chmod +x "$STUB_BIN"/*
 
 # Create a Unix socket for the preflight runtime-dir check under /tmp, then map
@@ -391,10 +399,12 @@ CASES[legacy_volume]='{"containers":{},"volumes":{"podman-rspamd-rspamd-data":{"
 CASES[secret]='{"containers":{},"volumes":{},"secrets":{"podman-rspamd-controller-auth":{"id":"sec-existing"}},"networks":{}}'
 CASES[network_name]='{"containers":{},"volumes":{},"secrets":{},"networks":{"podman-rspamd-net":{"subnets":["10.222.0.0/24"]}}}'
 CASES[network_subnet]='{"containers":{},"volumes":{},"secrets":{},"networks":{"other":{"subnets":["10.222.0.0/24"]}}}'
+CASES[network_subnet_redis]='{"containers":{},"volumes":{},"secrets":{},"networks":{"other":{"subnets":["10.222.1.0/24"]}}}'
+CASES[network_subnet_wide]='{"containers":{},"volumes":{},"secrets":{},"networks":{"other":{"subnets":["10.222.0.0/16"]}}}'
 CASES[volume_ls_failure]='{"containers":{},"volumes":{},"secrets":{},"networks":{},"fail":{"volume_ls":true}}'
 CASES[network_inspect_failure]='{"containers":{},"volumes":{},"secrets":{},"networks":{"other":{"subnets":["10.0.0.0/8"]}},"fail":{"fail_network_inspect":true}}'
 
-for cname in container legacy_volume secret network_name network_subnet volume_ls_failure network_inspect_failure; do
+for cname in container legacy_volume secret network_name network_subnet network_subnet_redis network_subnet_wide volume_ls_failure network_inspect_failure; do
   cdir="$WORK/case_${cname}"; mkdir -p "$cdir/home/.cache" "$cdir/tmp"
   write_case_state "$cdir/stub" "${CASES[$cname]}"
   # Fixture marker outside project resources: must be preserved byte-identically.
@@ -438,6 +448,28 @@ run_case "port" 10 "$cdir"
 assert_no_destructive_calls "port" "$cdir"
 after="$(fixture_hash "$cdir/home")"
 assert_fixture_hashes "port" "$before" "$after"
+
+# 3b) R06 host IPv4 route overlap with either project subnet (fail closed).
+for spec in "host_route_orig:[{\"dst\":\"10.222.0.0/24\",\"dev\":\"eth0\"}]" "host_route_redis:[{\"dst\":\"10.222.1.0/24\",\"dev\":\"eth0\"}]" "host_route_wide:[{\"dst\":\"10.222.0.0/16\",\"dev\":\"eth0\"}]"; do
+  cname="${spec%%:*}"; routes="${spec#*:}"
+  cdir="$WORK/case_${cname}"; mkdir -p "$cdir/home/.cache" "$cdir/tmp"
+  write_case_state "$cdir/stub" '{"containers":{},"volumes":{},"secrets":{},"networks":{}}'
+  before="$(fixture_hash "$cdir/home")"
+  case_dir_extra_env=(STUB_IP_OUTPUT="$routes")
+  run_case "$cname" 10 "$cdir"
+  assert_no_destructive_calls "$cname" "$cdir"
+  after="$(fixture_hash "$cdir/home")"
+  assert_fixture_hashes "$cname" "$before" "$after"
+done
+# Host route inspection error must not be treated as absence.
+cdir="$WORK/case_host_route_inspect_failure"; mkdir -p "$cdir/home/.cache" "$cdir/tmp"
+write_case_state "$cdir/stub" '{"containers":{},"volumes":{},"secrets":{},"networks":{}}'
+before="$(fixture_hash "$cdir/home")"
+case_dir_extra_env=(STUB_IP_FAIL=1)
+run_case "host_route_inspect_failure" 10 "$cdir"
+assert_no_destructive_calls "host_route_inspect_failure" "$cdir"
+after="$(fixture_hash "$cdir/home")"
+assert_fixture_hashes "host_route_inspect_failure" "$before" "$after"
 
 # 4) Simulated partial installation failure: project copy with a stub
 #    install.sh that creates partial project resources then fails. The real
